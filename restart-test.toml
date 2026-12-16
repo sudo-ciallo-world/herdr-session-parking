@@ -1,0 +1,18 @@
+onboarding = false
+
+[experimental]
+allow_nested = true
+
+[terminal]
+default_shell = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+shell_mode = "non_login"
+
+[update]
+version_check = false
+manifest_check = false
+
+[ui.sound]
+enabled = false
+
+[ui.toast]
+delivery = "off"

@@ -1,0 +1,92 @@
+id = "agy"
+version = "2026.11.23.1"
+min_engine_version = 1
+updated_at = "2026-11-23T00:00:00Z"
+aliases = ["antigravity", "antigravity-cli"]
+
+# Local override merging upstream remote `2026.10.05.1` with AGY 1.5.14 +
+# 2-line custom statusLine (`agy-statusline.cjs`) support:
+#
+# 1. Fixed `spinner_working`: AGY 1.5.14 renders live thought summaries after
+#    the braille spinner (e.g. `⡿  The executable ...`, `⣽  The program ...`)
+#    whose first word usually does NOT end in `-ing`. The previous local rule
+#    (`^\s*[\u2800-\u28FF]+\s+\p{Alphabetic}+\w*ing\b`) missed every non-`-ing`
+#    thought summary, causing repeated false `working -> done` transitions mid-turn.
+#    Matching `^\s?[\u2801-\u28FF]+\s+\S` in `bottom_non_empty_lines(16)` matches
+#    all column-0 AGY spinners (thought summaries & tool spinners) while avoiding
+#    2-space-indented assistant prose (`  ...`), tool output (`│ ...`), and
+#    braille blank (`\u2800`).
+# 2. Widened bottom regions for dialogs (`permission_prompt`, `question_prompt`,
+#    `trust_prompt`) and `esc_cancel_footer_working` because the 2-line custom
+#    statusLine occupies the bottom 2 non-empty lines.
+# 3. Kept `active_command_working` (widened to `bottom_non_empty_lines(10)`) and
+#    updated `background_tasks_working` to also match custom statusLine badges
+#    `· tasks:N` and `· sub:N` alongside the default `· N task(s)` footer.
+
+[[rules]]
+id = "permission_prompt"
+state = "blocked"
+priority = 300
+region = "bottom_non_empty_lines(6)"
+visible_blocker = true
+contains = ["navigate", "tab amend"]
+
+[[rules]]
+id = "question_prompt"
+state = "blocked"
+priority = 290
+region = "bottom_non_empty_lines(6)"
+visible_blocker = true
+contains = ["navigate", "esc skip"]
+
+[[rules]]
+id = "trust_prompt"
+state = "blocked"
+priority = 280
+region = "bottom_non_empty_lines(10)"
+visible_blocker = true
+contains = ["do you trust the contents of this project?", "yes, i trust this folder", "enter confirm"]
+
+# Pre-1.1.28 permission dialog.
+[[rules]]
+id = "legacy_permission_prompt"
+state = "blocked"
+priority = 270
+region = "whole_recent"
+visible_blocker = true
+contains = ["requesting permission for:"]
+any = [
+  { contains = ["do you want to proceed?"] },
+  { contains = ["tab amend", "edit command"] },
+]
+
+# Live shell command / background task bar below the prompt box.
+[[rules]]
+id = "active_command_working"
+state = "working"
+priority = 200
+region = "bottom_non_empty_lines(10)"
+visible_working = true
+regex = ['(?m)^\s*[●○]\s*\[[0-9]{1,2}:[0-9]{2}:[0-9]{2}\][^\n]*\brunning\s*$']
+
+[[rules]]
+id = "esc_cancel_footer_working"
+state = "working"
+priority = 110
+region = "bottom_non_empty_lines(6)"
+visible_working = true
+regex = ['(?m)^\s*─{3,}\s*esc to cancel\b']
+
+# Braille spinner above the prompt box: matches both `-ing` tool status lines
+# (`⣾  Running command...`) and live thought summaries (`⡿  The program...`).
+# Anchored to <=1 leading space so 2-space-indented assistant output cannot
+# false-positive after a turn completes.
+[[rules]]
+id = "spinner_working"
+state = "working"
+priority = 100
+region = "bottom_non_empty_lines(16)"
+visible_working = true
+line_regex = ['^\s?[\u2801-\u28FF]+\s+\S']
+
+# Background task counts come from the conversation database when available.
