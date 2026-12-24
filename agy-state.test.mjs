@@ -50,15 +50,26 @@ test('agy distinguishes an idle cascade with a live task; indexed 10x reads are 
   summaries.exec('UPDATE conversation_summaries SET step_count=100002');
   assert.equal(read(131_000).turn, 'working', 'settle time after the last change');
   assert.equal(read(144_000).turn, 'idle');
+  // Real case 2026-12-24: the summary stayed at step 284 while the steps reached 307.
+  summaries.exec('UPDATE conversation_summaries SET step_count=99000');
+  assert.equal(read(145_000).turn, 'idle', 'a stale summary must not hide a finished reply');
+  assert.equal(read(145_000).state, 'working', 'its command still runs');
+  db.exec('UPDATE steps SET step_type=17 WHERE idx=100001');
+  assert.equal(read(158_000).turn, 'working');
+  assert.equal(read(171_000).turn, 'working', 'an error step needs a matching summary');
+  db.exec('UPDATE steps SET step_type=15 WHERE idx=100001');
+  summaries.exec('UPDATE conversation_summaries SET step_count=100002');
+  read(172_000);
+  assert.equal(read(185_000).turn, 'idle');
   db.exec('UPDATE steps SET status=3 WHERE status=2');
-  assert.equal(read(157_001).state, 'idle');
-  assert.equal(read(157_001).turn, 'idle');
+  assert.equal(read(198_001).state, 'idle');
+  assert.equal(read(198_001).turn, 'idle');
   db.exec('INSERT INTO steps VALUES (100002,15,8,NULL)');
-  assert.equal(read(158_000).state, 'working');
+  assert.equal(read(199_000).state, 'working');
   db.exec('UPDATE steps SET status=3 WHERE idx=100002');
   summaries.exec('UPDATE conversation_summaries SET step_count=100003');
-  assert.equal(read(159_000).state, 'working');
-  assert.equal(read(171_001).state, 'idle');
+  assert.equal(read(200_000).state, 'working');
+  assert.equal(read(212_001).state, 'idle');
 });
 
 test('agy reports working, preserves blocked and withdraws authority when data disappears', async () => {

@@ -95,10 +95,13 @@ export class AgyState {
         }
         // 2026-12-24 user rule: a finished reply needs the user even while its background command or
         // subagent keeps running. `state` drives the running dot; `turn` is only the main conversation.
-        // Step 15/3 = final model reply, 17/3 = turn ended by an error (e.g. quota).
-        const ended = last?.status === 3 && [15, 17].includes(last.step_type) &&
-          row?.status === IDLE && (row.step_count ?? 0) >= last.idx + 1 && !(changed && now - changed < SETTLE_MS);
-        const turn = state === 'working' && !((task || child) && ended) ? 'working' : 'idle';
+        // Step 15/3 = model reply. A tool call always follows it within a second (1075/1075 over 40 real
+        // conversations), so a reply that stays last is final. Do not ask the summary: agy can leave it
+        // stale for a whole run (seen at step 284 while the steps were at 307).
+        // Step 17/3 = turn ended by an error (e.g. quota); agy may retry, so there the summary must agree.
+        const ended = !(changed && now - changed < SETTLE_MS) && (terminal || last?.step_type === 17 &&
+          last.status === 3 && row?.status === IDLE && (row.step_count ?? 0) >= last.idx + 1);
+        const turn = state === 'working' && !ended ? 'working' : 'idle';
         if (state) result.set(id, { state, turn, background: task || child, idx: last?.idx ?? -1,
           title: row?.title || '', timestamp: row?.last_modified_time || null });
       } catch { this.steps.delete(id); }
