@@ -175,6 +175,9 @@ test('AGY panes read as background-busy only for running child conversations or 
   assert.equal(setAction.reportAgent.state, 'working');
   assert.equal(setAction.metadata.tokens.bg_running, 'true');
 
+  // An idle pane that already carries the token is settled; writing it again would loop forever.
+  assert.equal(bgRunningMetadata({ agent: 'claude', pane_id: 'p', agent_status: 'idle', tokens: { bg_running: 'true' } }, true), null);
+
   const clearAction = bgRunningMetadata(
     { ...snapshot.panes[1], agent_status: 'working', tokens: { ...snapshot.panes[1].tokens, bg_running: 'true' } },
     false,

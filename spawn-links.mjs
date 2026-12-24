@@ -140,7 +140,9 @@ export function bgRunningMetadata(pane, bgBusy) {
       metadata: { pane_id: pane.pane_id, source: bgRunningSource, agent: pane.agent, tokens: { bg_running: null } },
     };
   }
-  if (marked && pane.agent_status === 'working') return null;
+  // The token alone carries this state (an idle pane never turns `working` here). Rewriting it for
+  // an idle pane published an update event that started the next pass: an endless loop (2026-12-24).
+  if (marked) return null;
   return {
     reportAgent: { pane_id: pane.pane_id, source: bgRunningSource, agent: pane.agent, state: 'working' },
     metadata: { pane_id: pane.pane_id, source: bgRunningSource, agent: pane.agent, tokens: { bg_running: 'true' } },
