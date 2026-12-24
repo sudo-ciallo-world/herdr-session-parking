@@ -8,7 +8,12 @@ export function reasonLine(error) {
 export function defer(item, error, now = Date.now()) {
   const reason = reasonLine(error);
   const changed = item.reason !== reason;
-  item.failures = changed ? 1 : (item.failures || 0) + 1;
+  // 2026-12-25: two checks that take turns with two reasons used to reset each other's backoff, so one
+  // held session started a Python check every 3-4 s all evening. Only a reason not seen yet starts over.
+  const seen = item.reasons ||= [];
+  const fresh = !seen.includes(reason);
+  if (fresh) { seen.push(reason); if (seen.length > 8) seen.shift(); }
+  item.failures = fresh ? 1 : (item.failures || 0) + 1;
   item.reason = reason;
   item.retry_at = now + Math.min(60000, 1000 * 2 ** Math.min(item.failures - 1, 6));
   return changed;
