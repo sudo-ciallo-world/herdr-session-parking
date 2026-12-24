@@ -182,7 +182,14 @@ function subscriptions(snapshot) {
       reconnectMaxMs: 500,
       onEvent: event => {
         const paneId = event.data?.pane_id || event.data?.pane?.pane_id;
-        for (const item of pending.values()) if (item.pane_id === paneId) item.retry_at = 0;
+        // Herdr also sends this event when only a label changed. Our own parking_hold label then
+        // cancelled the backoff and the check ran again at once, forever. React to the status only.
+        const status = event.data?.agent_status ?? event.data?.pane?.agent_status;
+        for (const item of pending.values()) {
+          if (item.pane_id !== paneId || item.event_status === status) continue;
+          item.event_status = status;
+          item.retry_at = 0;
+        }
         schedule();
       },
       onStatus: (status, detail) => {
