@@ -93,7 +93,13 @@ export class AgyState {
         } else if (terminal && row?.status === IDLE) {
           state = 'idle';
         }
-        if (state) result.set(id, { state, background: task || child, idx: last?.idx ?? -1,
+        // 2026-12-24 user rule: a finished reply needs the user even while its background command or
+        // subagent keeps running. `state` drives the running dot; `turn` is only the main conversation.
+        // Step 15/3 = final model reply, 17/3 = turn ended by an error (e.g. quota).
+        const ended = last?.status === 3 && [15, 17].includes(last.step_type) &&
+          row?.status === IDLE && (row.step_count ?? 0) >= last.idx + 1 && !(changed && now - changed < SETTLE_MS);
+        const turn = state === 'working' && !((task || child) && ended) ? 'working' : 'idle';
+        if (state) result.set(id, { state, turn, background: task || child, idx: last?.idx ?? -1,
           title: row?.title || '', timestamp: row?.last_modified_time || null });
       } catch { this.steps.delete(id); }
     }
@@ -113,13 +119,14 @@ export class AgyReporter {
     const panes = snapshot.panes.filter(p => p.agent === 'agy' && p.tokens?.session_parked !== 'true');
     const known = this.reader.observe(panes.map(agySession));
     for (const pane of panes) {
-      const state = known.get(agySession(pane))?.state ?? null;
+      const row = known.get(agySession(pane));
+      const state = row?.state ?? null, turn = row?.turn ?? null;
       const before = pane.tokens?.agy_db_state ?? null;
       const args = { pane_id: pane.pane_id, agent: 'agy', source: agySource };
-      if (before !== state) {
+      if (before !== state || (pane.tokens?.agy_turn ?? null) !== turn) {
         this.updated = true;
         // Do not compete with screen detection for ownership of the raw state.
-        await pipe.call('pane.report_metadata', { ...args, tokens: { agy_db_state: state } });
+        await pipe.call('pane.report_metadata', { ...args, tokens: { agy_db_state: state, agy_turn: turn } });
       }
     }
     return known;

@@ -38,30 +38,46 @@ test('agy distinguishes an idle cascade with a live task; indexed 10x reads are 
     cold.push(performance.now() - start);
   }
   t.diagnostic(`10k/100k steps, two reads: ${cold.map(n => n.toFixed(2)).join(' / ')} ms`);
-  db.exec('UPDATE steps SET status=3 WHERE status=2');
-  assert.equal(read(112_001).state, 'idle');
-  db.exec('INSERT INTO steps VALUES (100002,15,8,NULL)');
   assert.equal(read(113_000).state, 'working');
+  assert.equal(read(113_000).turn, 'idle', 'a finished reply is over even while its command runs');
+  // The model picks the turn up again under the same live command, then a tool step is still open.
+  db.exec('INSERT INTO steps VALUES (100002,15,8,NULL)');
+  assert.equal(read(114_000).turn, 'working');
+  db.exec('UPDATE steps SET step_type=132,status=3 WHERE idx=100002');
+  summaries.exec('UPDATE conversation_summaries SET step_count=100003');
+  assert.equal(read(130_000).turn, 'working', 'a finished tool step is not a reply');
+  db.exec('DELETE FROM steps WHERE idx=100002');
+  summaries.exec('UPDATE conversation_summaries SET step_count=100002');
+  assert.equal(read(131_000).turn, 'working', 'settle time after the last change');
+  assert.equal(read(144_000).turn, 'idle');
+  db.exec('UPDATE steps SET status=3 WHERE status=2');
+  assert.equal(read(157_001).state, 'idle');
+  assert.equal(read(157_001).turn, 'idle');
+  db.exec('INSERT INTO steps VALUES (100002,15,8,NULL)');
+  assert.equal(read(158_000).state, 'working');
   db.exec('UPDATE steps SET status=3 WHERE idx=100002');
   summaries.exec('UPDATE conversation_summaries SET step_count=100003');
-  assert.equal(read(114_000).state, 'working');
-  assert.equal(read(126_001).state, 'idle');
+  assert.equal(read(159_000).state, 'working');
+  assert.equal(read(171_001).state, 'idle');
 });
 
 test('agy reports working, preserves blocked and withdraws authority when data disappears', async () => {
   const calls = [];
   const pipe = { call: async (...args) => { calls.push(args); } };
-  let rows = new Map([['session', { state: 'working' }]]);
+  let rows = new Map([['session', { state: 'working', turn: 'working' }]]);
   const reporter = new AgyReporter({ observe: () => rows });
   const pane = { agent: 'agy', pane_id: 'p', terminal_id: 't', agent_status: 'blocked',
     tokens: { agy_title_session: 'session' } };
   await reporter.reconcile(pipe, { panes: [pane] });
   assert.equal(calls[0][0], 'pane.report_metadata');
   assert.equal(calls[0][1].tokens.agy_db_state, 'working');
-  pane.tokens.agy_db_state = 'working';
+  pane.tokens.agy_db_state = pane.tokens.agy_turn = 'working';
   pane.agent_status = 'idle';
   await reporter.reconcile(pipe, { panes: [pane] });
   assert.equal(calls.length, 1);
+  rows = new Map([['session', { state: 'working', turn: 'idle', background: true }]]);
+  await reporter.reconcile(pipe, { panes: [pane] });
+  assert.deepEqual(calls.at(-1)[1].tokens, { agy_db_state: 'working', agy_turn: 'idle' });
   rows = new Map();
   await reporter.reconcile(pipe, { panes: [pane] });
   assert.equal(calls.at(-1)[1].tokens.agy_db_state, null);
