@@ -110,13 +110,13 @@ function liveAgent(pane) {
 // `background` = panes whose own Claude session still has background commands running
 // (background-tasks.mjs). Such a pane reads as running itself and, like a working child,
 // makes every ancestor read as running.
-export function childRunningPanes(snapshot, background = backgroundBusyPanes(snapshot)) {
+export function childRunningPanes(snapshot, background = backgroundBusyPanes(snapshot), includeSelf = true) {
   const parents = parentTabs(snapshot);
   const busyTabs = new Set();
   const bySelf = new Set();
   for (const pane of snapshot.panes) {
     const ownBackground = background.has(pane.pane_id) && liveAgent(pane);
-    if (ownBackground) bySelf.add(pane.pane_id);
+    if (ownBackground && includeSelf) bySelf.add(pane.pane_id);
     if ((ownStatus(pane) !== 'working' && !ownBackground) || !liveAgent(pane)) continue;
     const seen = new Set([pane.tab_id]);
     for (let tab = parents.get(pane.tab_id); tab && !seen.has(tab); tab = parents.get(tab)) {

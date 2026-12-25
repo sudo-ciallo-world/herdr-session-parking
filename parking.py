@@ -154,6 +154,10 @@ def prepare_unreported_codex(live, info, screen):
 def verify_idle(pane):
     live = herdr("pane", "get", pane["pane_id"])["pane"]
     kind = pane.get("agent", "codex")
+    if live["terminal_id"] != pane["terminal_id"]:
+        raise RuntimeError("automatic parking target identity changed")
+    if live.get("tokens", {}).get("child_running") or live.get("tokens", {}).get("bg_running") == "true":
+        raise RuntimeError("background work still running")
     if pane.get("fresh"):
         sid = live_session(live)
         if (live["terminal_id"] != pane["terminal_id"] or live.get("agent") != kind
@@ -217,7 +221,12 @@ def verify_idle(pane):
                          "--source", "recent", "--lines", "35"])
     prompts = [line.lstrip()[1:] for line in screen.splitlines()
                if line.lstrip().startswith("\u203a")]
-    raw_draft = prompts[-1] if prompts else ""
+    if not prompts:
+        raise RuntimeError("Codex composer is not on screen")
+    suffix = screen.rsplit("›", 1)[0].splitlines()[-5:]
+    if any(re.match(r"^\s*[1-9]\d* background terminals? running\s+·\s+/ps\b", line, re.I) for line in suffix):
+        raise RuntimeError("Codex background terminal still running")
+    raw_draft = prompts[-1]
     draft = "" if (raw_draft.strip() == "Ask Codex to do anything"
                    or TERMINAL_RESIDUE.fullmatch(raw_draft)) else raw_draft.strip()
     if pane.get("draft") or draft:
@@ -756,20 +765,8 @@ def verify_retained(pane):
 
 
 def claude_draft(screen):
-    from agent_adapters import BORDER
-    lines = screen.splitlines()
-    prompts = [i for i, line in enumerate(lines) if line.lstrip().startswith("\u276f")]
-    if not prompts:
-        raise RuntimeError("Claude composer is not identifiable")
-    index = prompts[-1]
-    if index == 0 or not BORDER.fullmatch(lines[index - 1].strip()):
-        raise RuntimeError("Claude composer border is missing")
-    if index + 1 >= len(lines) or not BORDER.fullmatch(lines[index + 1].strip()):
-        raise RuntimeError("wrapped Claude draft needs explicit preservation")
-    draft = lines[index].lstrip()[1:].lstrip(" \u00a0")
-    if re.search(r"\[(?:Image|Pasted)", "\n".join(lines[max(0, index - 3):]), re.I):
-        raise RuntimeError("Claude attachments cannot be force parked")
-    return draft
+    from agent_adapters import claude_composer
+    return claude_composer(screen)[0]
 
 
 def verify_force_claude(pane):
@@ -791,9 +788,13 @@ def verify_force_claude(pane):
                          "--source", "recent", "--lines", "100"])
     if claude_draft(screen) != pane["saved_draft"]:
         raise RuntimeError("Claude draft changed before parking")
+    if pane.get("require_above_retention"):
+        if hung_claude_shells(pane["native"]["pid"], samples=1) is not True:
+            raise RuntimeError("Claude background shell state changed")
+        verify_no_running_children(pane)
 
 
-def force_park_claude(pane_id, terminal_id, session_id, native_pid):
+def force_park_claude(pane_id, terminal_id, session_id, native_pid, *, automatic=False):
     live = herdr("pane", "get", pane_id)["pane"]
     if (live["terminal_id"] != terminal_id or live.get("agent") != "claude"
             or (live.get("agent_session") or {}).get("value") != session_id):
@@ -806,8 +807,27 @@ def force_park_claude(pane_id, terminal_id, session_id, native_pid):
     screen = hidden_run([HERDR, "pane", "read", pane_id,
                          "--source", "recent", "--lines", "100"])
     pane["saved_draft"] = claude_draft(screen)
-    pane["parking_path"] = str(state_path(pane))
-    park_one(pane, force=True)
+    if automatic:
+        if not TERMINAL_RESIDUE.fullmatch(pane["saved_draft"]):
+            raise RuntimeError("Claude composer has a draft")
+        pane["require_above_retention"] = True
+    journal = state_path(pane)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    pane["parking_path"] = str(journal)
+    with state_lock(journal, "transition") as acquired:
+        if not acquired:
+            raise RuntimeError("This conversation already has a parking transition")
+        park_one(pane, force=True)
+
+
+def verify_no_running_children(pane):
+    snapshot = herdr("api", "snapshot")["snapshot"]
+    parents = {pane["session_id"], pane["terminal_id"]}
+    for other in snapshot["panes"]:
+        if other.get("tokens", {}).get("spawned_by") in parents and (
+                other.get("agent_status") == "working" or other.get("tokens", {}).get("child_running")
+                or other.get("tokens", {}).get("agy_db_state") == "working"):
+            raise RuntimeError("child session still running")
 
 
 HUNG_SHELL_MIN_AGE = 30 * 60  # seconds
@@ -841,12 +861,14 @@ def hung_claude_shells(native_pid, samples=3, gap=1.0, now=None):
     return True
 
 
-def clear_bg_registry(pane_id):
+def clear_bg_registry(pane_id, session_id):
     """The parked shells are gone; drop their registrations so the resumed session is not 'busy'."""
-    path = Path.home() / ".claude" / "herdr-bg" / (pane_id.replace(":", "_") + ".json")
+    path = Path(os.environ.get("HERDR_BG_TASKS_DIR", Path.home() / ".claude" / "herdr-bg")) / (pane_id.replace(":", "_") + ".json")
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
+        return
+    if record.get("session_id") != session_id or record.get("pane_id") != pane_id:
         return
     record["tasks"] = []
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -864,8 +886,8 @@ def auto_park_hung(pane_id, terminal_id, session_id):
         return auto_park(pane_id, terminal_id, session_id)
     if not hung:
         raise RuntimeError("Claude has background shells still running")
-    force_park_claude(pane_id, terminal_id, session_id, native_pid)
-    clear_bg_registry(pane_id)
+    force_park_claude(pane_id, terminal_id, session_id, native_pid, automatic=True)
+    clear_bg_registry(pane_id, session_id)
 
 
 def park_one(pane, force=False):

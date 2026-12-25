@@ -43,40 +43,48 @@ def native_process(info, kind):
 TERMINAL_RESIDUE = re.compile(r"(?:\s*(?:(?:\^\[\[|\x1b\[)?(?:\d+;)+\d+t|(?:\^\[\[|\x1b\[)[IO]))*\s*")
 
 
-def claude_composer_problem(screen):
-    """None when the Claude composer is empty; otherwise a specific reason."""
+CLAUDE_TOP = re.compile(r"[─━]{8,}(?:\s+[^─━\r\n]+[─━]*|[─━]+)?")
+
+
+def claude_composer(screen):
+    """Return draft and footer from the last prompt only. Never search backwards for a nicer box."""
     lines = screen.splitlines()
     prompts = [i for i, line in enumerate(lines) if line.lstrip().startswith("❯")]
     if not prompts:
-        return "Claude composer is not on screen"
-    nearby = "\n".join(lines[max(0, prompts[-1] - 3):])
-    if re.search(r"\b\d+ shells?\b|\bbackground tasks?\b", nearby, re.I):
-        return "Claude has background shells still running"
-    if re.search(r"\[(?:Image|Pasted)", nearby):
-        return "Claude composer has an attachment"
-    if not empty_claude_composer(screen):
+        raise RuntimeError("Claude composer is not on screen")
+    i = prompts[-1]
+    if re.search(r"\[(?:Image|Pasted)", "\n".join(lines[max(0, i - 3):]), re.I):
+        raise RuntimeError("Claude composer has an attachment")
+    # A ConPTY redraw may leave a second bare prompt over the bottom rule.
+    # Require both empty, a real upper rule and the installed cwd/model/context footer.
+    if (i >= 2 and i + 1 < len(lines) and lines[i-1].strip() == lines[i].strip() == "❯"
+            and CLAUDE_TOP.fullmatch(lines[i-2].strip())
+            and re.match(r"^\s*[A-Za-z]:\\.+ · (?:Opus|Sonnet|Haiku) .+ · ctx \d", lines[i+1])):
+        return "", "\n".join(lines[i+1:])
+    if not i or not CLAUDE_TOP.fullmatch(lines[i-1].strip()):
+        raise RuntimeError("Claude composer border is missing")
+    end = next((j for j in range(i+1, len(lines)) if BORDER.fullmatch(lines[j].strip())), None)
+    if end is None:
+        raise RuntimeError("Claude composer border is missing")
+    if any(line.strip() for line in lines[i+1:end]):
+        raise RuntimeError("wrapped Claude draft needs explicit preservation")
+    return lines[i].lstrip()[1:].removeprefix(" ").removeprefix("\u00a0"), "\n".join(lines[end+1:])
+
+
+def claude_composer_problem(screen):
+    try:
+        draft, footer = claude_composer(screen)
+    except RuntimeError as error:
+        return str(error)
+    if not TERMINAL_RESIDUE.fullmatch(draft):
         return "Claude composer has a draft"
+    if re.search(r"\b[1-9]\d* shells?\b|\bbackground tasks?\b", footer, re.I):
+        return "Claude has background shells still running"
     return None
 
 
 def empty_claude_composer(screen):
-    lines = screen.splitlines()
-    prompts = [i for i, line in enumerate(lines) if line.lstrip().startswith("\u276f")]
-    if not prompts:
-        return False
-    index = prompts[-1]
-    if index == 0 or not BORDER.fullmatch(lines[index - 1].strip()):
-        return False
-    if not TERMINAL_RESIDUE.fullmatch(lines[index].lstrip()[1:]):
-        return False
-    end = next((i for i in range(index + 1, len(lines))
-                if BORDER.fullmatch(lines[i].strip())), None)
-    if end is None or any(line.strip() for line in lines[index + 1:end]):
-        return False
-    # Attachments and background jobs are live state, not saved conversation data.
-    nearby = "\n".join(lines[max(0, index - 3):])
-    return not re.search(r"\[(?:Image|Pasted)|\b\d+ shells?\b|\bbackground tasks?\b",
-                         nearby, re.I)
+    return claude_composer_problem(screen) is None
 
 
 def empty_omp_composer(screen):
@@ -382,9 +390,10 @@ def verify_omp(pane, screen):
 
 def empty_agy_composer(screen):
     lines = [line.strip() for line in screen.splitlines() if line.strip()]
-    return any(lines[i].startswith(">") and TERMINAL_RESIDUE.fullmatch(lines[i][1:])
-               and BORDER.fullmatch(lines[i - 1]) and BORDER.fullmatch(lines[i + 1])
-               for i in range(max(1, len(lines) - 10), len(lines) - 1))
+    i = next((i for i in range(len(lines)-1, max(0, len(lines)-11), -1)
+              if lines[i].startswith(">")), None)
+    return bool(i and i+1 < len(lines) and TERMINAL_RESIDUE.fullmatch(lines[i][1:])
+                and BORDER.fullmatch(lines[i-1]) and BORDER.fullmatch(lines[i+1]))
 
 
 AGY_MODES = {"auto", "plan", "accept-edits"}
@@ -450,7 +459,7 @@ def agy_current(log, session_id, *, fresh=False):
         raise RuntimeError("agy current model and mode are unresolved: native log exceeds the read limit")
     # An exact session from a live pane is also required; never use settings
     # from another terminal or the last model persisted in shared preferences.
-    model = mode = None
+    model = mode = override = None
     session_seen = False
     for line in contents.split(b"\n")[:-1]:
         if session_id and not session_seen and session_id.encode() in line:
@@ -460,8 +469,11 @@ def agy_current(log, session_id, *, fresh=False):
         if b"model_config_manager.go:" in line and b"Propagating selected model override" in line:
             match = re.search(rb'Propagating selected model override to backend: label="([^"]+)"\s*$', line)
             model = AGY_MODEL_LABEL.fullmatch(match[1].decode("utf-8", errors="replace")) if match else None
-        if b"manager.go:" in line and b"SetCycleMode called:" in line:
-            mode = line.rsplit(b"SetCycleMode called:", 1)[1].strip().decode("ascii", errors="replace")
+        if match := re.search(rb"overrides.go:\d+\] --mode: overriding agent mode to (\S+)\s*$", line):
+            override = match[1].decode("ascii", errors="replace")
+        elif b"manager.go:" in line and b"SetCycleMode called:" in line:
+            mode = line.rsplit(b"SetCycleMode called:", 1)[1].strip().decode("ascii", errors="replace") or override
+            override = None
     if fresh and re.search(rb"(?:Created|Resuming|Streaming) conversation " + UUID.pattern.encode(), contents, re.I):
         raise RuntimeError("agy conversation history exists before identity was reported")
     if not session_seen and not fresh:
@@ -518,8 +530,8 @@ def agy_resume(entry, native_args, session, effective):
     # agy encodes the reasoning tier in each model's ID/display label; passing
     # --effort on the base display name is rejected and silently falls back to default.
     if effort:
-        if model.casefold() in ("gemini 4 neon", "gemini 4 hydrogen", "gemini 4 carbon"):
-            model, effort = model.lower().replace(" ", "-") + "-" + effort, None
+        if match := re.fullmatch(r"gemini (?:4 )?(neon|hydrogen|carbon)", model, re.I):
+            model, effort = "gemini-4-" + match[1].lower() + "-" + effort, None
         else:
             tier = AGY_EFFORT_LABELS.get(effort.lower(), effort.title())
             model, effort = f"{model} ({tier})", None

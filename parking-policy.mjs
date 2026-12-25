@@ -40,7 +40,7 @@ export function waitReason(pane, { childRunning, background }) {
 }
 
 export function errorLabel(reason) {
-  if (/composer is not on screen/i.test(reason)) return '待休眠：读不到输入框';
+  if (/composer (?:is not on screen|border is missing|is not identifiable)/i.test(reason)) return '待休眠：读不到输入框';
   if (/background shells/i.test(reason)) return '待休眠：有后台命令在跑';
   if (/attachment/i.test(reason)) return '待休眠：输入框有附件';
   if (/draft|composer|prompt.h[a-z]+.input/i.test(reason)) return '待休眠：输入框有草稿';

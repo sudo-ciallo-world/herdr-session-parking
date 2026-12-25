@@ -49,7 +49,7 @@ export class ExitFollow {
   get busy() { return this.exited.size > 0 || this.parked.size > 0; }
 
   // Returns the work for one pass; the caller performs it (pipe calls, parking.py).
-  observe(snapshot, epoch, enabled, now = Date.now()) {
+  observe(snapshot, epoch, enabled, now = Date.now(), parking = new Set()) {
     const result = { tokens: [], park: [], wake: [], resumed: [], exitedNow: [] };
     if (this.epoch !== epoch || !enabled) this.seen.clear();
     this.epoch = epoch;
@@ -60,7 +60,7 @@ export class ExitFollow {
     for (const [paneId, record] of this.seen) {
       const pane = panes.get(paneId);
       if (!pane || pane.terminal_id !== record.terminal_id) { this.seen.delete(paneId); continue; }
-      if (present.has(record.session)) continue;
+      if (present.has(record.session) || parking.has(record.terminal_id)) continue;
       this.seen.delete(paneId);
       // A new session in the same pane (/clear) is not an exit.
       if (liveSession(pane) || String(pane.agent ?? '').startsWith('parked-')) continue;

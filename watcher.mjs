@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { HerdrPipe } from '../herdr-phone-panel/src/herdr-pipe.mjs';
 import { reconcileLayout } from './sidebar-layout.mjs';
-import { agentKind, parkingAction, sessionValue, waitReason, errorLabel } from './parking-policy.mjs';
+import { agentKind, parkingAction, sessionValue, errorLabel } from './parking-policy.mjs';
 import { backgroundBusyPanes } from './background-tasks.mjs';
 import { AgyReporter } from './agy-state.mjs';
 import { childRunningPanes, descendantTabs, families, identities, orphanedChildTabs, OrphanLinks, rebindParentLinks, spawnSource } from './spawn-links.mjs';
 import { MovementState } from './movement-state.mjs';
-import { strandedAbove } from './stranded-above.mjs';
+import { CodexBackground, requestedMove, tail, transition } from './session-transition.mjs';
+import { createHash } from 'node:crypto';
 import { RetentionWaker } from './retention-wake.mjs';
 import { ExitFollow, wakeParked } from './exit-follow.mjs';
 import { appendLog, defer, reasonLine } from './watcher-support.mjs';
@@ -164,6 +165,8 @@ const retentionWaker = new RetentionWaker({
   pipe, runtime, separator: separatorTerminal, workspace: primaryWorkspace,
 });
 const agyReporter = new AgyReporter();
+const codexBackground = new CodexBackground();
+const screenKey = async pane => createHash('sha256').update(await tail(pipe, pane)).digest('hex');
 const orphanLinks = new OrphanLinks();
 const exitFollow = new ExitFollow(saved.exit_follow);
 
@@ -181,15 +184,7 @@ function subscriptions(snapshot) {
     statusStream = pipe.subscribe(extra, {
       reconnectMaxMs: 500,
       onEvent: event => {
-        const paneId = event.data?.pane_id || event.data?.pane?.pane_id;
-        // Herdr also sends this event when only a label changed. Our own parking_hold label then
-        // cancelled the backoff and the check ran again at once, forever. React to the status only.
-        const status = event.data?.agent_status ?? event.data?.pane?.agent_status;
-        for (const item of pending.values()) {
-          if (item.pane_id !== paneId || item.event_status === status) continue;
-          item.event_status = status;
-          item.retry_at = 0;
-        }
+        // Only a changed snapshot can release a wait. Metadata writes also emit status events.
         schedule();
       },
       onStatus: (status, detail) => {
@@ -210,7 +205,7 @@ function parkingCommand(args) {
     child.stdout.on('data', chunk => { output += chunk.toString(); });
     child.stderr.on('data', chunk => { output += chunk.toString(); });
     child.on('error', reject);
-    child.on('exit', code => code === 0 ? resolve(output.trim()) : reject(new Error(reasonLine(output))));
+    child.on('close', code => code === 0 ? resolve(output.trim()) : reject(new Error(reasonLine(output))));
   });
 }
 
@@ -245,6 +240,7 @@ async function reconcile() {
     const agyStates = await agyReporter.reconcile(pipe, snapshot);
     if (agyReporter.updated) snapshot = (await pipe.call('session.snapshot')).snapshot;
     const bgBusy = backgroundBusyPanes(snapshot, { agyStates });
+    await codexBackground.observe(pipe, snapshot, bgBusy);
     hasBgBusy = bgBusy.size > 0;
     retentionWorkspaces = [...retentionMarkers(
       snapshot, separatorTerminal, primaryWorkspace).keys()];
@@ -252,9 +248,8 @@ async function reconcile() {
     let positions = positionMap(snapshot);
     for (const [terminal, item] of pending) {
       if (positions.has(terminal)) continue;
-      const restored = [...positions.values()].find(({ pane }) =>
-        pane.pane_id === item.pane_id
-          && [undefined, item.session].includes(sessionValue(pane)));
+      const restored = item.session && [...positions.values()].find(({ pane }) =>
+        pane.pane_id === item.pane_id && item.session === sessionValue(pane));
       pending.delete(terminal);
       if (restored) {
         item.terminal_id = restored.pane.terminal_id;
@@ -262,30 +257,22 @@ async function reconcile() {
       }
     }
     frozen = frozenRecords();
-    const thawedThisPass = new Set();
     for (const record of frozen) {
       const current = positions.get(record.terminal_id);
       if (current) {
-        thawedThisPass.add(record.terminal_id);
         const output = await parkingCommand(['thaw', '--state', record.state_path]);
         log('legacy-freeze-recovered', { terminal: record.terminal_id, output });
         snapshot = (await pipe.call('session.snapshot')).snapshot;
         positions = positionMap(snapshot);
       }
     }
+    const observedPositions = positions;
     if (movement.positions) {
       for (const [terminal, current] of positions) {
-        const old = movement.positions.get(terminal);
-        const moved = moves.some(event =>
-          (event.event === 'tab_moved' || event.event === 'tab.moved')
-            ? [old?.pane.tab_id, current.pane.tab_id].includes(event.data.tab_id)
-            : event.data.pane?.terminal_id === terminal);
-        // The sidebar can receive snapshots before the matching move event.
-        // Internal sorting never promotes an independent tab across this line.
-        const crossed = current.above && old && !old.above;
-        if (crossed && !pending.has(terminal)
-            && (moved || !current.pane.tokens?.spawned_by)
+        const old = movement.before(terminal, current);
+        if (requestedMove(old, current, moves) && !pending.has(terminal)
             && parkingAction(current.pane) !== 'ignore') {
+          movement.crossings.delete(terminal);
           pending.set(terminal, {
             terminal_id: terminal, pane_id: current.pane.pane_id,
             session: sessionValue(current.pane), requested_at: new Date().toISOString(),
@@ -295,25 +282,8 @@ async function reconcile() {
             state: current.pane.agent_status });
         }
       }
-    } else {
-      // 刚启动、还没有拖动基线：之前登记的待休眠请求可能随状态文件丢了，线上面的空闲会话重新登记。
-      for (const { terminal, pane } of strandedAbove(snapshot, positions, pending, childRunningPanes(snapshot, bgBusy))) {
-        pending.set(terminal, {
-          terminal_id: terminal, pane_id: pane.pane_id,
-          session: sessionValue(pane), requested_at: new Date().toISOString(),
-        });
-        log('stranded-above', { pane: pane.pane_id, terminal });
-      }
     }
-    for (const terminal of thawedThisPass) {
-      const current = positions.get(terminal);
-      if (current?.above && parkingAction(current.pane) !== 'ignore') {
-        pending.set(terminal, {
-          terminal_id: terminal, pane_id: current.pane.pane_id,
-          session: sessionValue(current.pane), requested_at: new Date().toISOString(),
-        });
-      }
-    }
+    if (moves.length) save();
     // User rule 2026-11-18: parking a parent parks its spawned children with it.
     const pendingTabs = new Set([...pending.keys()].map(t => positions.get(t)?.pane.tab_id).filter(Boolean));
     if (pendingTabs.size) {
@@ -335,13 +305,14 @@ async function reconcile() {
     const allowFamilyCleanup = !registryFailed && !restartRecovery.data.recovery && connected
       && Date.now() - Date.parse(connectedAt) >= 180_000;
     if (allowFamilyCleanup && familyMemory.epoch === connectionEpoch) {
-      for (const tab of orphanedChildTabs(familyMemory.map, snapshot)) {
+      const orphaned = orphanedChildTabs(familyMemory.map, snapshot);
+      for (const tab of orphaned) {
         try {
           await pipe.call('tab.close', { tab_id: tab });
           log('child-closed-with-parent', { tab, parent: familyMemory.map.get(tab)?.parentTab });
         } catch (error) { log('child-close-failed', { tab, message: reasonLine(error) }); }
       }
-      snapshot = (await pipe.call('session.snapshot')).snapshot;
+      if (orphaned.length) snapshot = (await pipe.call('session.snapshot')).snapshot;
     }
     {
       // Keep remembering a closed parent's family until its children are gone too.
@@ -356,7 +327,7 @@ async function reconcile() {
     }
     // User rule 2026-12-05: parent /exit parks its children; parent resume wakes them.
     {
-      const follow = exitFollow.observe(snapshot, connectionEpoch, allowFamilyCleanup);
+      const follow = exitFollow.observe(snapshot, connectionEpoch, allowFamilyCleanup, Date.now(), parkingJobs);
       for (const item of follow.exitedNow) log('parent-exited', item);
       for (const session of follow.resumed) log('parent-resumed', { session });
       for (const params of follow.tokens) await pipe.call('pane.report_metadata', params);
@@ -426,7 +397,6 @@ async function reconcile() {
       log('orphan-link-cleared', { pane: live.pane_id, parent });
       snapshot = (await pipe.call('session.snapshot')).snapshot;
     }
-    movement.settle(positionMap(snapshot));
     subscriptions(snapshot);
     const inPlaceWakes = recentWakes();
     const layout = await reconcileLayout(
@@ -466,7 +436,7 @@ async function reconcile() {
           }
         }).finally(() => { startupPromise = null; save(); schedule(); });
     }
-    const childRunning = childRunningPanes(snapshot, bgBusy);
+    const childRunning = childRunningPanes(snapshot, bgBusy, false);
     for (const [terminal, item] of pending) {
       const current = positions.get(terminal);
       if (!current?.above || current.pane.tokens?.session_parked === 'true') {
@@ -504,43 +474,36 @@ async function reconcile() {
       if (!item.session && session) item.session = session;
       const child = childRunning.has(pane.pane_id);
       const background = bgBusy.has(pane.pane_id);
-      const action = parkingAction(pane, { childRunning: child || background });
-      const fingerprint = JSON.stringify([pane.agent, pane.agent_status, sessionValue(pane),
-        pane.tokens?.omp_current_model, pane.tokens?.omp_thinking,
-        pane.tokens?.agy_db_state, pane.tokens?.short_model]);
-      if (item.fingerprint !== fingerprint) { item.retry_at = 0; item.fingerprint = fingerprint; }
+      const { action, command, reason } = transition(item, pane, child, background);
       if (action === 'ignore') {
         pending.delete(terminal);
         log('parking-cancelled', { pane: pane.pane_id, terminal, reason: 'agent-no-longer-eligible' });
         continue;
       }
-      // 2026-11-30: a Claude session held only by its own background shells gets a
-      // hung-shell check every 5 minutes (parking.py auto-park-hung). A shell with no
-      // worker process left under it for 30+ minutes is a dead husk, not work to wait for.
-      const ownBackgroundOnly = agentKind(pane) === 'claude' && !child && sessionValue(pane)
-        && ['idle', 'done'].includes(pane.agent_status)
-        && (background || /background shells/i.test(item.reason || ''));
-      if (action === 'wait' && !ownBackgroundOnly) {
-        hold(item, pane, ...waitReason(pane, { childRunning: child, background }));
+      if (action === 'wait') {
+        hold(item, pane, ...reason);
         continue;
       }
-      if (action === 'wait') {
-        hold(item, pane, 'Claude has background shells still running', '待休眠：有后台命令在跑');
-        if ((item.hung_retry_at || 0) > Date.now()) continue;
-      }
-      if (parkingJobs.size >= 2 || item.retry_at > Date.now()) continue;
-      const hungCheck = ownBackgroundOnly;
-      if (hungCheck) item.hung_retry_at = Date.now() + 5 * 60 * 1000;
+      if (parkingJobs.size >= 2 || action === 'defer') continue;
+      const before = await screenKey(pane);
+      if (before === item.screenKey) { item.retry_at = Date.now() + 3000; continue; }
+      delete item.screenKey;
       const job = (async () => { try {
-        const args = [hungCheck ? 'auto-park-hung' : 'auto-park', '--pane', pane.pane_id, '--terminal', pane.terminal_id];
+        const args = [command, '--pane', pane.pane_id, '--terminal', pane.terminal_id];
         if (sessionValue(pane)) args.push('--session', sessionValue(pane));
         const output = await parkingCommand(args);
         completed += 1;
         if (pending.get(terminal) === item) pending.delete(terminal);
-        log('parked', { pane: pane.pane_id, session: item.session, output, ...(hungCheck ? { hung_background: true } : {}) });
+        log('parked', { pane: pane.pane_id, session: item.session, output });
       } catch (error) {
-        defer(item, error);
-        log('deferred', { pane: pane.pane_id, terminal, agent: agentKind(pane),
+        const changed = defer(item, error);
+        if (/draft|composer|attachment/i.test(item.reason)) {
+          item.screenKey = before;
+          item.retry_at = Date.now() + 3000;
+        } else if (background && /background shells/i.test(item.reason)) {
+          item.retry_at = Date.now() + 300000;
+        }
+        if (changed) log('deferred', { pane: pane.pane_id, terminal, agent: agentKind(pane),
           reason: item.reason, attempt: item.failures });
         item.label = errorLabel(item.reason);
       } finally { parkingJobs.delete(terminal); save(); schedule(); } })();
@@ -562,12 +525,15 @@ async function reconcile() {
       log('below-retention-wake', { outcomes: wakes });
       snapshot = (await pipe.call('session.snapshot')).snapshot;
     }
-    movement.settle(positionMap(snapshot));
+    // Only the pre-layout snapshot was compared with this batch of movement
+    // events. Never commit an unexamined post-layout snapshot as the baseline.
+    movement.settle(observedPositions);
     lastError = startupRecovery.some(item => item.error
       || ['shell-has-input', 'shell-not-ready', 'live-waiter-needs-inspection'].includes(item.reason))
       ? 'Some parked sessions need recovery; see startup_recovery' : null;
     save();
   } catch (error) {
+    movement.events.unshift(...moves);
     lastError = error.message;
     log('reconcile-error', { message: lastError });
     save();
@@ -593,8 +559,7 @@ async function reconcile() {
 }
 
 function schedule() {
-  clearTimeout(timer);
-  timer = setTimeout(reconcile, 350);
+  if (!timer) timer = setTimeout(() => { timer = undefined; reconcile(); }, 350);
 }
 
 stream = pipe.subscribe(baseSubscriptions, {
@@ -602,10 +567,6 @@ stream = pipe.subscribe(baseSubscriptions, {
   onEvent: event => {
     if (['tab_moved', 'tab.moved', 'pane_moved', 'pane.moved'].includes(event.event)) {
       movement.record(event);
-      for (const item of pending.values()) {
-        if (event.data?.pane?.terminal_id === item.terminal_id
-          || movement.positions?.get(item.terminal_id)?.pane.tab_id === event.data?.tab_id) item.retry_at = 0;
-      }
     }
     if (event.event) schedule();
   },
