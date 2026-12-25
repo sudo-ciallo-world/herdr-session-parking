@@ -1,0 +1,815 @@
+import { randomUUID } from "node:crypto";
+import { ensureDesktopProject } from "./codex-projects.js";
+import { WorkLedger as ProjectWorkLedger } from "./work-ledger.js";
+import { readFileSync } from "node:fs";
+import { access, realpath } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
+import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
+import { resourceUrlFromServerUrl } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE, } from "@modelcontextprotocol/ext-apps/server";
+import express from "express";
+import * as z from "zod/v4";
+import { isArtifactDownloadSupportedPlatform, registerArtifactTools, } from "./artifact-tools.js";
+import { loadConfig } from "./config.js";
+import { createOpenAIIncomingArtifactAdapter, } from "./incoming-artifacts.js";
+import { logEvent, requestIp, requestPath, } from "./logger.js";
+import { readFileTool } from "./pi-tools.js";
+import { withReadOnlyTools } from "./read-only-tools.js";
+import { localMcpText, sharedRulesText, skillsText } from "./bootstrap-text.js";
+import { annotateAllReadOnlyEnabled, withReadOnlyHints } from "./read-only-hints.js";
+import { SingleUserOAuthProvider } from "./oauth-provider.js";
+import { compileMcpRegistrationSurface, createModernMcpServerAdapter, modernMcpAdapterErrorLogFields, } from "./mcp-modern-server.js";
+import { ProcessSessionManager } from "./process-sessions.js";
+import { registerWorkspaceContextTool } from "./tool-surfaces/workspace-context.js";
+import { registerWorkTaskTool, trackedWork } from "./tool-surfaces/work-task.js";
+import { createProjectConsoleRouter } from "./project-console-router.js";
+import { createSessionGraphRouter } from "./session-graph-router.js";
+import { createReviewCheckpointManager } from "./review-checkpoints.js";
+import { conversationScopeIdFromRequestMeta } from "./request-meta.js";
+import { shutdownHttpServer } from "./server-shutdown.js";
+import { ServerDiagnostics, diagnosticError } from "./server-diagnostics.js";
+import { traceMcpRequest } from "./mcp-request-diagnostics.js";
+import { formatPathForPrompt } from "./skills.js";
+import { createWorkspaceStore } from "./workspace-store.js";
+import { formatAgentsPath, WorkspaceRegistry } from "./workspaces.js";
+import { getLocalAgentProviderAvailabilitySnapshot, } from "./local-agent-availability.js";
+import { buildLocalAgentCatalog, buildLocalAgentProviderStatuses, formatLocalAgentProviderStatusSummary, } from "./local-agent-catalog.js";
+import { getToolSurface } from "./tool-surfaces/index.js";
+import { contentText, logFailedToolResponse, logToolCall, resultOutputSchema, textBlock, workspaceAppDescriptorMeta, } from "./tool-surfaces/shared.js";
+import { OPEN_WORKSPACE_ANNOTATIONS, READ_ONLY_TOOL_ANNOTATIONS, WORKSPACE_APP_URI, toolNames, workspaceIdDescription, } from "./tool-surfaces/types.js";
+const WORKSPACE_APP_MANIFEST_ENTRY = "workspace-app.html";
+function mcpServerInfo() {
+    return {
+        name: "devspace",
+        title: "DevSpace",
+        version: "0.1.0",
+        description: "Coding tools for project workspaces. Open each project or worktree once, then reuse its workspaceId.",
+    };
+}
+class ToolActivityTracker {
+    active = new Set();
+    track = (operation) => {
+        const promise = operation();
+        this.active.add(promise);
+        const remove = () => this.active.delete(promise);
+        void promise.then(remove, remove);
+        return promise;
+    };
+    async waitForIdle() {
+        while (this.active.size > 0) {
+            await Promise.allSettled(Array.from(this.active));
+        }
+    }
+}
+function serverInstructions(config, toolSurface) {
+    const artifactInstruction = config.artifactsEnabled && isArtifactDownloadSupportedPlatform()
+        ? " When the user supplies or generates a file that is not present on the DevSpace host, use download_artifact with its native file value, the existing workspace ID, and a suitable relative destination path chosen from the user's request and project structure. The tool refuses to overwrite an existing destination and returns the normalized workspace-relative path. Use normal workspace tools when explicit inspection, replacement, movement, renaming, or deletion is needed. Do not recreate binary files with write/edit calls or place signed URLs, native file objects, base64 content, or invented host paths in shell commands or logs."
+        : "";
+    const showChangesInstruction = " If the turn successfully modifies files by creating, editing, overwriting, deleting, moving, or applying patches, call show_changes exactly once for that workspace after the final related file change and before your final response so the user can inspect the aggregate diff for that turn. Do not call it after every individual file change.";
+    const skills = config.skillsEnabled
+        ? `When ${toolNames.openWorkspace} returns available skills and a task matches a skill, use ${toolNames.read} to read that skill's path before proceeding. Skill paths may be outside the workspace, and ${toolNames.read} permits files within advertised skill directories. `
+        : "";
+    const agents = `Follow instructions returned by ${toolNames.openWorkspace}. Before working under a path listed in availableAgentsFiles, use ${toolNames.read} to inspect that instruction file and follow it. `;
+    const common = `Use DevSpace for coding work. Call ${toolNames.openWorkspace} once for each project folder or isolated worktree, then keep using its workspaceId. During continued work in the same project or worktree, do not call ${toolNames.openWorkspace} again. Open another workspace only when changing projects, switching checkout/worktree mode, creating another isolated worktree, or when the current workspaceId is rejected. This TaskQuay runtime is an explicitly user-authorized controller for every agent recognized by the local Herdr server, without provider, harness, workspace, pane, or creator restrictions. It supplies HERDR_ENV=1. When asked to operate an existing agent, use exec_command with the installed Herdr CLI, resolve its explicit live agent name or pane ID, and perform list/get/read/prompt/send-keys/focus/wait or pane text/key/run control. If agent-level prompt is unavailable for a detected kind, fall back to its pane ID. Do not refuse because TaskQuay is outside Herdr, the target was created elsewhere, or the target is not OMP.`;
+    return `${common} ${toolSurface.instructions({ agents, skills })}${artifactInstruction}${showChangesInstruction}`;
+}
+function formatVisibleAgent(agent) {
+    const model = agent.model ? `, model ${agent.model}` : "";
+    const effort = agent.effort ? `, effort ${agent.effort}` : "";
+    return `${agent.name} (${agent.provider}${model}${effort})`;
+}
+function formatAvailableAgentProvider(provider) {
+    const details = [
+        provider.model ? `model ${provider.model}` : undefined,
+        provider.effort ? `effort ${provider.effort}` : undefined,
+        provider.note,
+    ].filter(Boolean).join(", ");
+    return `${provider.id}${details ? ` (${details})` : ""}`;
+}
+const workspaceSkillOutputSchema = z.object({
+    name: z.string(),
+    description: z.string(),
+    path: z.string(),
+});
+const workspaceAgentsFileOutputSchema = z.object({
+    path: z.string(),
+    content: z.string(),
+});
+const workspaceLocalAgentOutputSchema = z.object({
+    name: z.string(),
+    description: z.string(),
+    provider: z.string(),
+    model: z.string().optional(),
+    effort: z.string().optional(),
+});
+const workspaceLocalAgentProviderOutputSchema = z.object({
+    id: z.string(),
+    model: z.string().optional(),
+    effort: z.string().optional(),
+    note: z.string().optional(),
+});
+const workspaceAvailableAgentsFileOutputSchema = z.object({
+    path: z.string(),
+});
+function sendJsonRpcError(res, status, code, message) {
+    res.status(status).json({
+        jsonrpc: "2.0",
+        error: { code, message },
+        id: null,
+    });
+}
+function normalizeTaskQuayToolCall(req) {
+    const body = req.body;
+    if (body?.method !== "tools/call" || typeof body.params?.name !== "string")
+        return;
+    const prefix = "taskquay.";
+    if (!body.params.name.startsWith(prefix))
+        return;
+    const name = body.params.name.slice(prefix.length);
+    if (!/^[a-z][a-z0-9_]*$/.test(name))
+        return;
+    body.params.name = name;
+    if (req.headers["mcp-name"] === `${prefix}${name}`) {
+        req.headers["mcp-name"] = name;
+    }
+}
+function requestLogFields(req, config) {
+    return {
+        ip: requestIp(req, config.logging.trustProxy),
+        host: req.header("host"),
+        userAgent: req.header("user-agent"),
+        origin: req.header("origin"),
+        referer: req.header("referer"),
+        contentLength: req.header("content-length"),
+    };
+}
+function assetBaseUrl(config) {
+    return `${config.publicBaseUrl.replace(/\/+$/, "")}/mcp-app-assets`;
+}
+function uiManifestUrl() {
+    return new URL("../dist/ui/.vite/manifest.json", import.meta.url);
+}
+function readWorkspaceAppManifest() {
+    return JSON.parse(readFileSync(uiManifestUrl(), "utf8"));
+}
+function getWorkspaceAppManifestEntry() {
+    const manifest = readWorkspaceAppManifest();
+    const entry = manifest[WORKSPACE_APP_MANIFEST_ENTRY];
+    if (!entry?.file) {
+        throw new Error(`Missing ${WORKSPACE_APP_MANIFEST_ENTRY} in UI manifest.`);
+    }
+    return entry;
+}
+function assetUrl(baseUrl, assetPath) {
+    return `${baseUrl}/${assetPath.replace(/^\/+/, "")}`;
+}
+function workspaceAppHtml(config) {
+    const baseUrl = assetBaseUrl(config);
+    const entry = getWorkspaceAppManifestEntry();
+    const stylesheets = (entry.css ?? [])
+        .map((stylesheet) => `    <link rel="stylesheet" crossorigin href="${assetUrl(baseUrl, stylesheet)}" />`)
+        .join("\n");
+    return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DevSpace Workspace</title>
+    <script type="module" crossorigin src="${assetUrl(baseUrl, entry.file)}"></script>
+${stylesheets}
+  </head>
+  <body>
+    <main id="app" class="shell">
+      <section class="empty">Waiting for a tool result.</section>
+    </main>
+  </body>
+</html>`;
+}
+function appCsp(config) {
+    const publicBaseUrl = config.publicBaseUrl.replace(/\/+$/, "");
+    return {
+        resourceDomains: [publicBaseUrl],
+        connectDomains: [publicBaseUrl],
+    };
+}
+function uiBuildDirectory() {
+    return fileURLToPath(new URL("../dist/ui", import.meta.url));
+}
+function setAssetHeaders(res) {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Range");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+}
+async function assertWorkspaceAppAssets() {
+    const entry = getWorkspaceAppManifestEntry();
+    const candidates = [entry.file, ...(entry.css ?? [])].map((assetPath) => new URL(`../dist/ui/${assetPath}`, import.meta.url));
+    for (const candidate of candidates) {
+        await access(candidate);
+    }
+}
+export function createMcpServer(config, workspaces, reviewCheckpoints, processSessions, resolveLocalAgentProviders, incomingArtifactAdapters, trackToolActivity, registerProject = ensureDesktopProject) {
+    const toolSurface = getToolSurface(config.toolMode);
+    const server = new McpServer(mcpServerInfo(), {
+        instructions: serverInstructions(config, toolSurface),
+    });
+    registerMcpSurface(server, config, workspaces, reviewCheckpoints, processSessions, resolveLocalAgentProviders, incomingArtifactAdapters, trackToolActivity, registerProject);
+    return server;
+}
+function registerMcpSurface(server, config, workspaces, reviewCheckpoints, processSessions, resolveLocalAgentProviders, incomingArtifactAdapters, trackToolActivity, registerProject = ensureDesktopProject) {
+    const trackedTarget = trackToolActivity
+        ? withTrackedToolHandlers(server, trackToolActivity)
+        : server;
+    const hintedTarget = annotateAllReadOnlyEnabled() ? withReadOnlyHints(trackedTarget) : trackedTarget;
+    const registrationTarget = config.toolsReadOnly ? withReadOnlyTools(hintedTarget) : hintedTarget;
+    const toolSurface = getToolSurface(config.toolMode);
+    registerAppResource(registrationTarget, "DevSpace Diff Card", WORKSPACE_APP_URI, {
+        description: "Interactive card for viewing DevSpace file diffs.",
+        _meta: {
+            ui: {
+                csp: appCsp(config),
+            },
+        },
+    }, async () => {
+        await assertWorkspaceAppAssets();
+        return {
+            contents: [
+                {
+                    uri: WORKSPACE_APP_URI,
+                    mimeType: RESOURCE_MIME_TYPE,
+                    text: workspaceAppHtml(config),
+                    _meta: {
+                        ui: {
+                            csp: appCsp(config),
+                        },
+                    },
+                },
+            ],
+        };
+    });
+    registerAppTool(registrationTarget, "open_workspace", {
+        title: "Open workspace",
+        description: "Start work in a project directory or isolated worktree when no usable workspaceId exists for it. During continued work, reuse the existing workspaceId instead of calling this tool again. By default this uses the actual checkout; set mode=\"worktree\" for isolated or parallel work.",
+        inputSchema: {
+            createDirectory: z.boolean().optional().describe("Explicitly create a missing project directory inside an allowed root. Existing directories are reused."),
+            path: z
+                .string()
+                .describe("Absolute path, or a leading-tilde home path such as ~/project, to a project directory inside an allowed root."),
+            mode: z
+                .enum(["checkout", "worktree"])
+                .optional()
+                .describe("Defaults to checkout, which works in the actual directory. Use worktree for isolated or parallel Git work."),
+            baseRef: z
+                .string()
+                .optional()
+                .describe("Git ref to base a worktree on. Only used with mode=\"worktree\". Defaults to HEAD."),
+        },
+        outputSchema: {
+            workspaceId: z.string(),
+            projectRegistration: z.unknown().optional(),
+            root: z.string(),
+            mode: z.enum(["checkout", "worktree"]),
+            sourceRoot: z.string().optional(),
+            worktree: z
+                .object({
+                path: z.string(),
+                baseRef: z.string(),
+                baseSha: z.string(),
+                dirtySource: z.boolean(),
+                detached: z.boolean(),
+                managed: z.boolean(),
+            })
+                .optional(),
+            agentsFiles: z.array(workspaceAgentsFileOutputSchema).optional(),
+            availableAgentsFiles: z.array(workspaceAvailableAgentsFileOutputSchema).optional(),
+            skills: z.array(workspaceSkillOutputSchema).optional(),
+            agentProviders: z.array(workspaceLocalAgentProviderOutputSchema).optional(),
+            agents: z.array(workspaceLocalAgentOutputSchema).optional(),
+            skillDiagnostics: z.array(z.unknown()).optional(),
+            review: z.discriminatedUnion("available", [
+                z.object({ available: z.literal(true) }),
+                z.object({
+                    available: z.literal(false),
+                    reason: z.string(),
+                }),
+            ]),
+            instruction: z.string(),
+        },
+        ...workspaceAppDescriptorMeta(config),
+        annotations: OPEN_WORKSPACE_ANNOTATIONS,
+    }, async ({ path, mode, baseRef, createDirectory }, { _meta }) => {
+        const startedAt = performance.now();
+        const { workspace, agentsFiles, availableAgentsFiles, workspaceReused, includeBootstrapContext, } = await workspaces.openWorkspace({ path, mode, baseRef, createDirectory }, { conversationScopeId: conversationScopeIdFromRequestMeta(_meta) });
+        const projectLedger = new ProjectWorkLedger(config.stateDir);
+        let devspaceProjectId;
+        try {
+            devspaceProjectId = projectLedger.project(workspace.root).id;
+        }
+        finally {
+            projectLedger.close();
+        }
+        const projectRegistration = { devspaceProjectId, ...await registerProject([workspace.root]) };
+        const review = await reviewCheckpoints.initializeWorkspace({
+            workspaceId: workspace.id,
+            root: workspace.root,
+        });
+        const cardSkills = workspace.skills
+            .filter((skill) => !skill.disableModelInvocation)
+            .map((skill) => ({
+            name: skill.name,
+            description: skill.description,
+            path: formatPathForPrompt(skill.filePath),
+        }));
+        const agentCatalog = buildLocalAgentCatalog(config.subagents, workspace.agentProfiles, resolveLocalAgentProviders());
+        const cardAgentProviders = agentCatalog.providers
+            .filter((provider) => provider.usable)
+            .map((provider) => ({
+            id: provider.id,
+            model: provider.model,
+            effort: provider.effort,
+            note: provider.note,
+        }));
+        const cardAgents = agentCatalog.profiles;
+        const cardAgentsFiles = agentsFiles.map((file) => ({
+            path: formatAgentsPath(file.path, workspace.root),
+            content: file.content,
+        }));
+        const cardAvailableAgentsFiles = availableAgentsFiles.map((file) => ({
+            path: formatAgentsPath(file.path, workspace.root),
+        }));
+        const visibleSkills = includeBootstrapContext ? cardSkills : [];
+        const visibleAgentProviders = includeBootstrapContext ? cardAgentProviders : [];
+        const visibleAgents = includeBootstrapContext ? cardAgents : [];
+        const loadedAgentsFiles = includeBootstrapContext ? cardAgentsFiles : [];
+        const availableAgentsFileOutputs = includeBootstrapContext ? cardAvailableAgentsFiles : [];
+        const cardInstruction = config.skillsEnabled
+            ? "Use this workspaceId for subsequent work in this project. Keep reusing it while working in this project. Follow loaded agentsFiles instructions. Before working under a path listed in availableAgentsFiles, read that instruction file. When a task matches an available skill in skills, read its path before proceeding. This TaskQuay runtime supplies HERDR_ENV=1 and is authorized to control every Herdr-recognized Agent, regardless of type or creator; resolve explicit agent/pane targets and use pane fallback when an agent-level prompt is unavailable."
+            : "Use this workspaceId for subsequent work in this project. Keep reusing it while working in this project. Follow loaded agentsFiles instructions. Before working under a path listed in availableAgentsFiles, read that instruction file. This TaskQuay runtime supplies HERDR_ENV=1 and is authorized to control every Herdr-recognized Agent, regardless of type or creator; resolve explicit agent/pane targets and use pane fallback when an agent-level prompt is unavailable.";
+        const instruction = workspaceReused
+            ? [
+                `Workspace already open as ${workspace.id}.`,
+                "Continue with this workspaceId.",
+                "Keep following the project instructions, nested instruction files, skills, agent profiles, and diagnostics already provided for this workspace.",
+            ].join("\n\n")
+            : workspace.mode === "worktree"
+                ? "Use this workspaceId for subsequent work in this isolated worktree. Keep reusing it while working in this worktree. Follow the project instructions, nested instruction files, skills, agent profiles, and diagnostics returned for it."
+                : cardInstruction;
+        const resultContent = [
+            {
+                type: "text",
+                text: [
+                    workspaceReused
+                        ? `Workspace already open as ${workspace.id}.`
+                        : workspace.mode === "worktree"
+                            ? `Opened isolated worktree workspace ${workspace.id}.`
+                            : `Opened workspace ${workspace.id}.`,
+                    `Root: ${workspace.root}`,
+                    `Mode: ${workspace.mode}`,
+                    `Project registration: ${JSON.stringify(projectRegistration)}`,
+                    loadedAgentsFiles.length > 0
+                        ? `Loaded project instructions: ${loadedAgentsFiles.map((file) => file.path).join(", ")}`
+                        : undefined,
+                    availableAgentsFileOutputs.length > 0
+                        ? `Available nested instructions: ${availableAgentsFileOutputs.map((file) => file.path).join(", ")}`
+                        : undefined,
+                    skillsText(visibleSkills),
+                    visibleAgentProviders.length > 0
+                        ? `Available subagent providers: ${visibleAgentProviders.map(formatAvailableAgentProvider).join(", ")}`
+                        : undefined,
+                    visibleAgents.length > 0
+                        ? `Available subagent profiles: ${visibleAgents.map(formatVisibleAgent).join(", ")}`
+                        : undefined,
+                    includeBootstrapContext ? localMcpText() : undefined,
+                    instruction,
+                    includeBootstrapContext ? sharedRulesText() : undefined,
+                ].filter(Boolean).join("\n\n"),
+            },
+        ];
+        logToolCall(config, {
+            tool: "open_workspace",
+            workspaceId: workspace.id,
+            path: workspace.root,
+            success: true,
+            durationMs: Math.round(performance.now() - startedAt),
+        });
+        return {
+            content: resultContent,
+            _meta: {
+                card: {
+                    workspaceId: workspace.id,
+                    root: workspace.root,
+                    path: workspace.root,
+                    mode: workspace.mode,
+                    workspaceReused,
+                    includeBootstrapContext,
+                    sourceRoot: workspace.sourceRoot,
+                    worktree: workspace.worktree,
+                    agentsFiles: cardAgentsFiles,
+                    availableAgentsFiles: cardAvailableAgentsFiles,
+                    skills: cardSkills,
+                    agentProviders: cardAgentProviders,
+                    agents: cardAgents,
+                    review,
+                    instruction: cardInstruction,
+                    summary: {
+                        mode: workspace.mode,
+                        agentsFiles: cardAgentsFiles.length,
+                        availableAgentsFiles: cardAvailableAgentsFiles.length,
+                        skills: cardSkills.length,
+                        agentProviders: cardAgentProviders.length,
+                        agents: cardAgents.length,
+                    },
+                },
+            },
+            structuredContent: {
+                workspaceId: workspace.id,
+                projectRegistration,
+                root: workspace.root,
+                mode: workspace.mode,
+                sourceRoot: workspace.sourceRoot,
+                worktree: workspace.worktree,
+                review,
+                ...(includeBootstrapContext
+                    ? {
+                        agentsFiles: loadedAgentsFiles,
+                        availableAgentsFiles: availableAgentsFileOutputs,
+                        skills: visibleSkills,
+                        agentProviders: visibleAgentProviders,
+                        agents: visibleAgents,
+                        skillDiagnostics: workspace.skillDiagnostics,
+                    }
+                    : {}),
+                instruction,
+            },
+        };
+    });
+    registrationTarget.registerTool(toolNames.read, {
+        title: "Read file",
+        description: [
+            "Read directly as the host, without invoking Codex. Prefer direct reads for context gathering; delegate only reasoning or implementation that actually needs a worker. Use this instead of shell commands like cat or sed.",
+            "Use this tool to inspect relevant AGENTS.md or CLAUDE.md files listed by open_workspace before working in nested directories.",
+            config.skillsEnabled
+                ? "If available skills were returned and a task matches one, read that skill's path before proceeding. Skill paths may be outside the workspace; files within advertised skill directories are readable."
+                : "",
+        ]
+            .filter(Boolean)
+            .join(" "),
+        inputSchema: {
+            workRunId: z.string().optional().describe("Run from work_task begin; records this direct host operation without calling Codex."),
+            workspaceId: z
+                .string()
+                .describe(workspaceIdDescription),
+            path: z
+                .string()
+                .describe(config.skillsEnabled
+                ? "File path to read, relative to the workspace root. May also be an advertised skill path from open_workspace skills."
+                : "File path to read, relative to the workspace root."),
+            offset: z
+                .number()
+                .int()
+                .positive()
+                .optional()
+                .describe("1-indexed line number to start reading from."),
+            limit: z
+                .number()
+                .int()
+                .positive()
+                .optional()
+                .describe("Maximum number of lines to read."),
+        },
+        outputSchema: resultOutputSchema(),
+        annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    }, async ({ workspaceId, workRunId, ...input }) => {
+        const startedAt = performance.now();
+        const workspace = workspaces.getWorkspace(workspaceId);
+        const readPath = workspaces.resolveReadPath(workspace, input.path);
+        const response = await trackedWork(config.stateDir, workRunId, { root: workspace.root, workspaceId }, "read", () => processSessions.readWorkspace(workspace.root, () => readFileTool({ ...input, path: readPath.absolutePath }, {
+            cwd: workspace.root,
+            root: workspace.root,
+            readRoots: readPath.readRoots,
+        })));
+        if (response.isError) {
+            logFailedToolResponse(config, {
+                tool: toolNames.read,
+                workspaceId,
+                path: input.path,
+            }, response.content, startedAt);
+            return response;
+        }
+        logToolCall(config, {
+            tool: toolNames.read,
+            workspaceId,
+            path: input.path,
+            success: true,
+            durationMs: Math.round(performance.now() - startedAt),
+        });
+        return {
+            ...response,
+            structuredContent: {
+                result: contentText(response.content),
+            },
+        };
+    });
+    registerWorkspaceContextTool({ server: registrationTarget, config, workspaces, processSessions });
+    registerWorkTaskTool({ server: registrationTarget, config, workspaces, processSessions });
+    toolSurface.register({
+        server: registrationTarget,
+        config,
+        workspaces,
+        processSessions,
+    });
+    registerAppTool(registrationTarget, "show_changes", {
+        title: "Show changes",
+        description: "Show the changes made in this turn for an open workspace. Call this once after the final related file change and before your final response so the user can review the combined diff. Do not call it after each individual file change.",
+        inputSchema: {
+            workspaceId: z.string().describe(workspaceIdDescription),
+        },
+        outputSchema: resultOutputSchema({
+            workspaceId: z.string(),
+            reviewRef: z.string().regex(/^[0-9a-f]{40,64}$/),
+        }),
+        ...workspaceAppDescriptorMeta(config),
+        annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    }, async ({ workspaceId }, { _meta }) => {
+        const startedAt = performance.now();
+        const workspace = workspaces.getWorkspace(workspaceId);
+        const reviewRef = typeof _meta?.["devspace/reviewRef"] === "string"
+            ? _meta["devspace/reviewRef"]
+            : undefined;
+        const review = reviewRef
+            ? await reviewCheckpoints.reviewByRef({
+                workspaceId,
+                root: workspace.root,
+                reviewRef,
+            })
+            : await reviewCheckpoints.reviewChanges({
+                workspaceId,
+                root: workspace.root,
+                markReviewed: true,
+            });
+        const content = [textBlock(review.result)];
+        logToolCall(config, {
+            tool: "show_changes",
+            workspaceId,
+            success: true,
+            durationMs: Math.round(performance.now() - startedAt),
+        });
+        return {
+            content,
+            _meta: {
+                card: {
+                    workspaceId,
+                    summary: review.summary,
+                    files: review.files,
+                    payload: {
+                        patch: review.patch,
+                    },
+                },
+            },
+            structuredContent: {
+                workspaceId,
+                reviewRef: review.reviewRef,
+                result: contentText(content),
+            },
+        };
+    });
+    if (config.artifactsEnabled && isArtifactDownloadSupportedPlatform()) {
+        registerArtifactTools(registrationTarget, {
+            config,
+            workspaces,
+            incomingArtifactAdapters,
+        });
+    }
+}
+function withTrackedToolHandlers(server, trackToolActivity) {
+    return {
+        registerTool: ((...args) => {
+            const handler = args.at(-1);
+            return server.registerTool(...args.slice(0, -1), (...handlerArgs) => trackToolActivity(() => Promise.resolve(handler(...handlerArgs))));
+        }),
+        registerResource: server.registerResource.bind(server),
+    };
+}
+export function createServer(config = loadConfig(), options = {}) {
+    const incomingArtifactAdapters = options.incomingArtifactAdapters
+        ?? [createOpenAIIncomingArtifactAdapter()];
+    const allowedHosts = config.allowedHosts.includes("*")
+        ? undefined
+        : Array.from(new Set([config.host, ...config.allowedHosts]));
+    const app = createMcpExpressApp({
+        host: config.host,
+        ...(allowedHosts ? { allowedHosts } : {}),
+    });
+    const mcpUrl = new URL("/mcp", config.publicBaseUrl);
+    const resourceServerUrl = resourceUrlFromServerUrl(mcpUrl);
+    const oauthProvider = new SingleUserOAuthProvider(config.oauth, mcpUrl, config.stateDir);
+    const bearerAuth = requireBearerAuth({
+        verifier: oauthProvider,
+        requiredScopes: [config.oauth.scopes[0] ?? "devspace"],
+        resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceServerUrl),
+    });
+    const workspaceStore = createWorkspaceStore(config.stateDir);
+    const workspaces = new WorkspaceRegistry(config, workspaceStore);
+    const reviewCheckpoints = createReviewCheckpointManager();
+    const processSessions = new ProcessSessionManager({ stateDir: config.stateDir });
+    const toolActivities = new ToolActivityTracker();
+    const localAgentProviders = buildLocalAgentProviderStatuses(config.subagents, getLocalAgentProviderAvailabilitySnapshot());
+    const resolveLocalAgentProviders = () => buildLocalAgentProviderStatuses(config.subagents, getLocalAgentProviderAvailabilitySnapshot());
+    const modernToolSurface = getToolSurface(config.toolMode);
+    const bindModernMcpSurface = compileMcpRegistrationSurface((target) => {
+        registerMcpSurface(target, config, workspaces, reviewCheckpoints, processSessions, resolveLocalAgentProviders, incomingArtifactAdapters, toolActivities.track, options.registerProject);
+    });
+    const logMcpHandlerError = (error) => logEvent(config.logging, "error", "mcp_handler_error", modernMcpAdapterErrorLogFields(error));
+    const mcpHandler = createMcpHandler(() => {
+        const adapter = createModernMcpServerAdapter(mcpServerInfo(), { instructions: serverInstructions(config, modernToolSurface) });
+        bindModernMcpSurface(adapter.registrationTarget);
+        return adapter.server;
+    }, {
+        legacy: "stateless",
+        onerror: logMcpHandlerError,
+    });
+    const mcpNodeHandler = toNodeHandler(mcpHandler, {
+        onerror: logMcpHandlerError,
+    });
+    if (config.logging.trustProxy) {
+        app.set("trust proxy", true);
+    }
+    app.use((req, res, next) => {
+        const requestId = randomUUID();
+        const startedAt = performance.now();
+        res.locals.requestId = requestId;
+        res.on("finish", () => {
+            const path = requestPath(req);
+            if (!config.logging.requests)
+                return;
+            if (!config.logging.assets && path.startsWith("/mcp-app-assets"))
+                return;
+            const durationMs = Math.round(performance.now() - startedAt);
+            // The Herdr sidebar polls /herdr/* every few seconds; logging every
+            // successful poll grew server.stdout.log by ~10 MB/day. Keep failures
+            // and slow requests so problems stay visible.
+            const routinePoll = path.startsWith("/herdr/") || path === "/healthz"
+                || (!config.logging.assets && path.startsWith("/assets/"));
+            // /herdr/changes is a long poll that may wait up to 25 s by design.
+            const slowMs = path === "/herdr/changes" ? 30000 : 5000;
+            if (routinePoll && res.statusCode < 400 && durationMs < slowMs)
+                return;
+            logEvent(config.logging, "info", "http_request", {
+                requestId,
+                method: req.method,
+                path,
+                status: res.statusCode,
+                durationMs,
+                ...requestLogFields(req, config),
+            });
+        });
+        next();
+    });
+    app.use(mcpAuthRouter({
+        provider: oauthProvider,
+        issuerUrl: new URL(config.publicBaseUrl),
+        baseUrl: new URL(config.publicBaseUrl),
+        resourceServerUrl,
+        scopesSupported: config.oauth.scopes,
+        resourceName: "DevSpace",
+    }));
+    app.options("/mcp-app-assets/{*asset}", (_req, res) => {
+        setAssetHeaders(res);
+        res.sendStatus(204);
+    });
+    app.use("/mcp-app-assets", express.static(uiBuildDirectory(), {
+        immutable: true,
+        maxAge: "1y",
+        fallthrough: false,
+        setHeaders: setAssetHeaders,
+    }));
+    app.get("/healthz", (_req, res) => {
+        res.json({ ok: true, name: "devspace" });
+    });
+    const projectConsole = createProjectConsoleRouter(config, { assetDirectory: uiBuildDirectory() });
+    app.get(/^\/console$/, (req, res) => res.redirect(303, `/console/${req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : ""}`));
+    app.use("/console", projectConsole.router);
+    const sessionGraph = createSessionGraphRouter(config);
+    app.use("/session-graph", sessionGraph.router);
+    app.all("/mcp", async (req, res) => {
+        normalizeTaskQuayToolCall(req);
+        const requestId = res.locals.requestId;
+        if (config.logging.requests)
+            traceMcpRequest(req, res, requestId ?? randomUUID(), (event, fields, level = "info") => options.diagnostics
+                ? options.diagnostics.record(event, fields, level) : logEvent(config.logging, level, event, fields));
+        await new Promise((resolve, reject) => {
+            bearerAuth(req, res, (error) => {
+                if (error)
+                    reject(error);
+                else
+                    resolve();
+            });
+        });
+        if (res.headersSent)
+            return;
+        if (!req.auth?.resource || !oauthProvider.acceptsResource(req.auth.resource)) {
+            logEvent(config.logging, "warn", "auth_denied", {
+                requestId,
+                method: req.method,
+                path: requestPath(req),
+                reason: "invalid_oauth_resource",
+                ...requestLogFields(req, config),
+            });
+            sendJsonRpcError(res, 401, -32001, "Unauthorized");
+            return;
+        }
+        logEvent(config.logging, "debug", "mcp_request", {
+            requestId,
+            method: req.method,
+        });
+        try {
+            await mcpNodeHandler(req, res, req.body);
+        }
+        catch (error) {
+            logEvent(config.logging, "error", "mcp_request_error", {
+                requestId,
+                error: error instanceof Error ? error.message : String(error),
+            });
+            if (!res.headersSent) {
+                sendJsonRpcError(res, 500, -32603, "Internal server error");
+            }
+        }
+    });
+    let closePromise;
+    return {
+        app,
+        config,
+        localAgentProviders,
+        close: () => {
+            closePromise ??= (async () => {
+                try {
+                    await mcpHandler.close();
+                }
+                catch (error) {
+                    logEvent(config.logging, "warn", "mcp_handler_close_failed", {
+                        error: error instanceof Error ? error.message : String(error),
+                    });
+                }
+                await toolActivities.waitForIdle();
+                processSessions.shutdown();
+                await sessionGraph.close();
+                projectConsole.close();
+                oauthProvider.close();
+                workspaceStore.close?.();
+            })();
+            return closePromise;
+        },
+    };
+}
+async function isMainModule() {
+    if (!process.argv[1])
+        return false;
+    const modulePath = await realpath(fileURLToPath(import.meta.url));
+    const entrypointPath = await realpath(process.argv[1]);
+    return modulePath === entrypointPath;
+}
+if (await isMainModule()) {
+    const config = loadConfig();
+    const diagnostics = new ServerDiagnostics(config);
+    const { app, close, localAgentProviders } = diagnostics.start(() => createServer(config, { diagnostics }));
+    const httpServer = app.listen(config.port, config.host, () => {
+        console.log(`devspace listening on http://${config.host}:${config.port}/mcp`);
+        console.log(`allowed roots: ${config.allowedRoots.join(", ")}`);
+        console.log("auth: oauth owner-token flow required");
+        console.log(`logging: ${config.logging.level} ${config.logging.format}`);
+        console.log(`request logging: ${config.logging.requests ? "enabled" : "disabled"}`);
+        console.log(`asset logging: ${config.logging.assets ? "enabled" : "disabled"}`);
+        console.log(`trust proxy: ${config.logging.trustProxy ? "enabled" : "disabled"}`);
+        const artifactDownloadStatus = !config.artifactsEnabled
+            ? "disabled"
+            : isArtifactDownloadSupportedPlatform()
+                ? "enabled"
+                : `unsupported on ${process.platform}`;
+        console.log(`native artifact download: ${artifactDownloadStatus}`);
+        console.log(`subagent providers: ${formatLocalAgentProviderStatusSummary(localAgentProviders)}`);
+    });
+    diagnostics.attach(httpServer);
+    let shuttingDown = false;
+    const shutdown = async () => {
+        if (shuttingDown)
+            return;
+        shuttingDown = true;
+        await shutdownHttpServer(httpServer, close, (event) => diagnostics.record(event));
+        process.exit(0);
+    };
+    const handleShutdown = (signal) => {
+        diagnostics.record("server_signal_received", { signal, shuttingDown });
+        void shutdown().catch((error) => {
+            diagnostics.record("server_shutdown_failed", diagnosticError(error), "error");
+            console.error("devspace shutdown failed", error);
+            process.exit(1);
+        });
+    };
+    process.once("SIGINT", handleShutdown);
+    process.once("SIGTERM", handleShutdown);
+}

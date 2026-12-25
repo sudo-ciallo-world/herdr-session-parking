@@ -1,0 +1,130 @@
+export function presentAgentTargetCatalog(catalog) {
+    return {
+        targets: [
+            ...catalog.providers
+                .filter((provider) => provider.usable)
+                .map((provider) => ({
+                name: provider.id,
+                kind: "provider",
+                ...(provider.model ? { model: provider.model } : {}),
+                ...(provider.effort ? { effort: provider.effort } : {}),
+            })),
+            ...catalog.profiles.map((profile) => ({
+                name: profile.name,
+                kind: "profile",
+                provider: profile.provider,
+                description: profile.description,
+                ...(profile.model ? { model: profile.model } : {}),
+                ...(profile.effort ? { effort: profile.effort } : {}),
+            })),
+        ],
+    };
+}
+export function presentAgentReceipt(record) {
+    return { id: record.id, status: presentAgentStatus(record.status) };
+}
+/** Safe, bounded control metadata. Clock values deliberately do not belong in revisions. */
+export function agentControlState(record, workspaceId, revision) {
+    const running = ["starting", "queued", "running"].includes(record.status);
+    const p = record.progress;
+    const end = running ? Date.now() : Date.parse(record.updatedAt);
+    const elapsed = (start) => start ? Math.max(0, end - Date.parse(start)) : null;
+    return {
+        providerThreadId: record.providerSessionId && /^[a-fA-F0-9-]{36}$/.test(record.providerSessionId)
+            ? record.providerSessionId : undefined,
+        progress: { phase: running ? p?.phase ?? (record.status === "queued" ? "queued" : "unknown") : "finished",
+            toolCategory: running ? p?.toolCategory : undefined,
+            lastActivityAt: p?.lastActivityAt ?? null, elapsedMs: elapsed(p?.startedAt), runtimeMs: elapsed(p?.admittedAt),
+            queueMs: p ? Math.max(0, (p.admittedAt ? Date.parse(p.admittedAt) : end) - Date.parse(p.startedAt)) : null,
+            activityAgeMs: p ? Math.max(0, end - Date.parse(p.lastActivityAt)) : null,
+            waitingReason: record.status === "queued" ? "execution_admission" : running && p?.phase !== "tool" ? "provider_or_uninstrumented" : null,
+            ownerScope: { workspaceId, agentId: record.id },
+            detail: "Activity is an event hint, not proof of success. Silence does not imply a stalled process." },
+        nextAction: running ? { tool: "agent_task", action: "observe", workspaceId, agentId: record.id, waitMs: 20_000, knownRevision: revision }
+            : record.errorCode === "AGENT_CONFLICT" ? { tool: "agent_task", action: "claims", workspaceId }
+                : { tool: "agent_task", action: "observe", workspaceId, agentId: record.id, waitMs: 0, includeResponse: true, knownRevision: revision },
+        ...(running ? {} : { terminal: true, resultRecovery: "Repeat observe with includeResponse=true after disconnect. Inspect the result and explicitly record work_task finish acceptance; completion never implies acceptance." }),
+    };
+}
+export function presentAgentSummary(record) {
+    return { ...presentAgentReceipt(record), target: record.profileName };
+}
+export function presentAgentObservation(record) {
+    const receipt = presentAgentReceipt(record);
+    switch (receipt.status) {
+        case "completed":
+            return {
+                ...receipt,
+                status: "completed",
+                ...(record.latestResponse === undefined ? {} : { response: record.latestResponse }),
+            };
+        case "failed":
+            return { ...receipt, status: "failed", error: presentAgentFailure(record) };
+        case "stopped":
+            return {
+                ...receipt,
+                status: "stopped",
+                ...(hasAgentFailure(record) ? { error: presentAgentFailure(record) } : {}),
+            };
+        case "running":
+            return { id: receipt.id, status: "running" };
+        case "queued":
+            return { id: receipt.id, status: "queued" };
+    }
+}
+export function formatAgentTargetCatalog(catalog) {
+    if (catalog.targets.length === 0)
+        return "No usable subagent targets.";
+    return catalog.targets.map((target) => {
+        const settings = [
+            target.model ? `model=${target.model}` : undefined,
+            target.effort ? `effort=${target.effort}` : undefined,
+        ].filter(Boolean).join(" ");
+        if (target.kind === "provider") {
+            return `${target.name} [provider]${settings ? ` ${settings}` : ""}`;
+        }
+        return `${target.name} [profile, ${target.provider}]${settings ? ` ${settings}` : ""} - ${target.description}`;
+    }).join("\n");
+}
+export function formatAgentReceipt(receipt) {
+    return `${receipt.id} ${receipt.status}`;
+}
+export function formatAgentSummary(summary) {
+    return `${formatAgentReceipt(summary)} ${summary.target}`;
+}
+export function formatAgentObservation(observation) {
+    const line = formatAgentReceipt(observation);
+    if (observation.status === "completed" && observation.response !== undefined) {
+        return `${line}\n\n${observation.response}`;
+    }
+    if ((observation.status === "failed" || observation.status === "stopped") && observation.error) {
+        const retryable = observation.error.retryable ? " [retryable]" : "";
+        return `${line} ${observation.error.code}: ${observation.error.message}${retryable}`;
+    }
+    return line;
+}
+function presentAgentStatus(status) {
+    switch (status) {
+        case "queued":
+            return "queued";
+        case "starting":
+        case "running":
+            return "running";
+        case "idle":
+            return "completed";
+        case "error":
+            return "failed";
+        case "stopped":
+            return "stopped";
+    }
+}
+function hasAgentFailure(record) {
+    return record.error !== undefined || record.errorCode !== undefined || record.errorRetryable !== undefined;
+}
+function presentAgentFailure(record) {
+    return {
+        code: record.errorCode ?? "AGENT_FAILED",
+        message: record.error ?? "Subagent failed without an error message.",
+        retryable: record.errorRetryable ?? false,
+    };
+}
