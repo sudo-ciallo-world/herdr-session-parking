@@ -18,8 +18,14 @@ BORDER = re.compile(r"[\u2500\u2501]{8,}(?: [^\u2500\u2501]+ [\u2500\u2501]+)?")
 def entries(path):
     with Path(path).open(encoding="utf-8") as handle:
         for line in handle:
-            if line.strip():
-                yield json.loads(line)
+            if not line.strip("\0 \t\r\n"):
+                continue
+            try:
+                yield json.loads(line.strip("\0"))
+            except json.JSONDecodeError:
+                # 2026-12-25: a power cut leaves NUL runs or half a record in the middle of a history.
+                # Claude resumes past them; failing here made those idle sessions impossible to park.
+                continue
 
 
 def native_process(info, kind):
@@ -46,6 +52,9 @@ TERMINAL_RESIDUE = re.compile(r"(?:\s*(?:(?:\^\[\[|\x1b\[)?(?:\d+;)+\d+t|(?:\^\[
 CLAUDE_TOP = re.compile(r"[─━]{8,}(?:\s+[^─━\r\n]+[─━]*|[─━]+)?")
 
 
+CLAUDE_FOOTER = re.compile(r"^\s*[A-Za-z]:\\.+ · (?:Opus|Sonnet|Haiku|Fable) .+ · ctx \d")
+
+
 def claude_composer(screen):
     """Return draft and footer from the last prompt only. Never search backwards for a nicer box."""
     lines = screen.splitlines()
@@ -59,8 +68,15 @@ def claude_composer(screen):
     # Require both empty, a real upper rule and the installed cwd/model/context footer.
     if (i >= 2 and i + 1 < len(lines) and lines[i-1].strip() == lines[i].strip() == "❯"
             and CLAUDE_TOP.fullmatch(lines[i-2].strip())
-            and re.match(r"^\s*[A-Za-z]:\\.+ · (?:Opus|Sonnet|Haiku) .+ · ctx \d", lines[i+1])):
+            and CLAUDE_FOOTER.match(lines[i+1])):
         return "", "\n".join(lines[i+1:])
+    # The same redraw can drop the bottom rule, or leave a stump of it, and keep one prompt. The
+    # footer directly below proves that no wrapped draft line follows; text on the prompt line
+    # itself is still a draft.
+    below = i + 1 + bool(i + 1 < len(lines) and re.fullmatch(r"[─━]{1,7}", lines[i+1].strip()))
+    if (i and below < len(lines) and CLAUDE_TOP.fullmatch(lines[i-1].strip())
+            and CLAUDE_FOOTER.match(lines[below])):
+        return lines[i].lstrip()[1:].removeprefix(" ").removeprefix("\u00a0"), "\n".join(lines[below:])
     if not i or not CLAUDE_TOP.fullmatch(lines[i-1].strip()):
         raise RuntimeError("Claude composer border is missing")
     end = next((j for j in range(i+1, len(lines)) if BORDER.fullmatch(lines[j].strip())), None)

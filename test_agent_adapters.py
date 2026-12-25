@@ -196,6 +196,24 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "complete"):
                 verify_omp(pane, "\u03c0 model high\n\u2570\u2500")
 
+    def test_power_cut_nul_line_does_not_block_an_idle_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.jsonl"
+            good = [{"type": "user", "sessionId": SID, "message": {"content": "q"}},
+                    {"type": "assistant", "sessionId": SID, "message": {"stop_reason": "end_turn", "model": "m"}}]
+            path.write_bytes(json.dumps(good[0]).encode() + b"\n" + b"\0" * 499 + b"\n"
+                             + b'{"type":"user","sess\n' + json.dumps(good[1]).encode() + b"\n")
+            self.assertTrue(claude_state(path, SID)["complete"])
+
+    def test_missing_bottom_rule_needs_the_footer_right_below(self):
+        footer = "  F:\\work · Opus 5.5 (medium) · ctx 164.0k/1.0M · x"
+        self.assertTrue(empty_claude_composer("\n".join(["a", BORDER, "\u276f", footer])))
+        self.assertTrue(empty_claude_composer("\n".join(["a", BORDER, "\u276f", "\u2500\u2500", footer])))
+        for lines in (["a", BORDER, "\u276f draft", footer], ["a", BORDER, "\u276f", "wrapped", footer],
+                      ["a", "\u276f", footer], ["a", BORDER, "\u276f", "  something else"],
+                      ["a", BORDER, "\u276f", footer, "1 shell still running"]):
+            with self.subTest(lines=lines):
+                self.assertFalse(empty_claude_composer("\n".join(lines)))
 
 if __name__ == "__main__":
     unittest.main()
