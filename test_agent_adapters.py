@@ -278,6 +278,29 @@ class AgyResumeTests(unittest.TestCase):
             with self.subTest(fresh_bad=fresh_bad), self.assertRaises(RuntimeError):
                 agent_adapters.agy_resume("agy.exe", fresh_bad, None, effective)
 
+    def test_launch_without_mode_resumes_without_mode(self):
+        head = (f'Created conversation {SID}\nmodel_config_manager.go:1] Propagating selected '
+                'model override to backend: label="Gemini 4 Neon (Medium)"\n')
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "native.log"
+            log.write_text(head)
+            effective = agent_adapters.agy_current(log, SID)
+            self.assertIsNone(effective["mode"])
+            self.assertEqual(
+                agent_adapters.agy_resume("agy.exe", ["--dangerously-skip-permissions"], SID, effective),
+                ["agy.exe", "--dangerously-skip-permissions", "--conversation", SID,
+                 "--model", "gemini-4-neon-medium"])
+            for given in (["--mode", "plan"], ["--mode=plan"]):
+                with self.subTest(given=given), self.assertRaisesRegex(RuntimeError, "mode unresolved"):
+                    agent_adapters.agy_resume("agy.exe", given, SID, effective)
+            log.write_text(head + "manager.go:2325] SetCycleMode called: plan\n")
+            self.assertEqual(agent_adapters.agy_current(log, SID)["mode"], "plan")
+            for unclear in ("manager.go:2325] SetCycleMode called: \n",
+                            "overrides.go:92] --mode: overriding agent mode to auto\n"):
+                log.write_text(head + unclear)
+                with self.subTest(unclear=unclear), self.assertRaisesRegex(RuntimeError, "mode unresolved"):
+                    agent_adapters.agy_current(log, SID)
+
     def test_rejects_unsafe_or_malformed_agy_options(self):
         effective = {"model": "Gemini 4 Neon", "effort": "high", "mode": "auto"}
         for bad in (

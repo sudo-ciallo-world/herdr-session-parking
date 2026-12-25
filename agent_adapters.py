@@ -488,13 +488,17 @@ def agy_current(log, session_id, *, fresh=False):
         if match := re.search(rb"overrides.go:\d+\] --mode: overriding agent mode to (\S+)\s*$", line):
             override = match[1].decode("ascii", errors="replace")
         elif b"manager.go:" in line and b"SetCycleMode called:" in line:
-            mode = line.rsplit(b"SetCycleMode called:", 1)[1].strip().decode("ascii", errors="replace") or override
+            mode = line.rsplit(b"SetCycleMode called:", 1)[1].strip().decode("ascii", errors="replace") or override or ""
             override = None
     if fresh and re.search(rb"(?:Created|Resuming|Streaming) conversation " + UUID.pattern.encode(), contents, re.I):
         raise RuntimeError("agy conversation history exists before identity was reported")
     if not session_seen and not fresh:
         raise RuntimeError("agy current model and mode are unresolved: native log has not confirmed the conversation")
-    missing = (["model"] if not model else []) + (["mode"] if mode not in AGY_MODES else [])
+    # Started without --mode and never switched: the log has neither line. None means
+    # "agy's own default", which agy_resume reproduces by leaving --mode out again.
+    default_mode = mode is None and override is None
+    missing = (["model"] if not model else []) + (
+        ["mode"] if mode not in AGY_MODES and not default_mode else [])
     if missing:
         raise RuntimeError("agy current " + " and ".join(missing) + " unresolved in native log")
     return {"model": model[1], "effort": model[2].lower() if model[2] else None,
@@ -516,6 +520,9 @@ def agy_resume(entry, native_args, session, effective):
     drop_prompt = {"--prompt-interactive", "-i"} if session else set()
     keep_values = {"--settings", "--add-dir", "--agent", "--project"}
     keep_switches = {"--dangerously-skip-permissions", "--sandbox"}
+    mode = effective["mode"]
+    if mode is None and any(a == "--mode" or a.startswith("--mode=") for a in native_args):
+        raise RuntimeError("agy current mode unresolved: --mode was given but never logged")
     args = iter(native_args)
     resume = [entry]
     for arg in args:
@@ -551,7 +558,9 @@ def agy_resume(entry, native_args, session, effective):
         else:
             tier = AGY_EFFORT_LABELS.get(effort.lower(), effort.title())
             model, effort = f"{model} ({tier})", None
-    resume.extend(["--model", model, "--mode", effective["mode"]])
+    resume.extend(["--model", model])
+    if mode is not None:
+        resume.extend(["--mode", mode])
     if effort:
         resume.extend(["--effort", effort])
     return resume
