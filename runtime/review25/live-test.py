@@ -3,21 +3,22 @@ def primary():
     file=lab/'view.json'
     def view():return json.loads(file.read_text('utf8'))
     wait(lambda:file.exists() and view()['ts']>start*1000)
+    initial=view()['seq']
     orig=sid()
-    text={'agy':'Run Start-Sleep -Seconds 75 asynchronously, wait 500ms. Reply QALIVE now. No polling.',
+    text={'agy':'Run Start-Sleep -Seconds 75 with WaitMsBeforeAsync=500. Reply QALIVE immediately. No polling.',
           'codex':'exec_command Start-Sleep -Seconds 75 yield_time_ms 500. Reply QALIVE now. No polling.',
           'claude':'Bash sleep 75 run_in_background=true. Reply QALIVE now. No polling.'}[kind]
     marker='QA'+str(int(start)%100000)
     send(text.replace('QALIVE',marker))
     def replied():return any(re.fullmatch(r'[•●]?\s*'+marker+r'[.。]?',line.strip()) for line in screen().splitlines())
-    wait(replied,50)
+    wait(replied,100)
     replyAt=time.time()
     log('reply',replyAt)
     def check():
         a=live()
         tok=a.get('tokens',{})
         v=view()
-        return (tok.get('bg_running')=='true' or tok.get('agy_db_state')=='working') and v['pending'] and any(x.get('background') for x in v['sessions'])
+        return v['seq']>initial and (tok.get('bg_running')=='true' or tok.get('agy_db_state')=='working') and v['pending'] and any(x.get('background') for x in v['sessions'])
     wait(check,29)
     log('pending and running',time.time()-replyAt,live().get('tokens'))
     (lab/'pending.json').write_text(json.dumps(view()),'utf8')
@@ -46,10 +47,10 @@ def primary():
     log('awake',sid())
 start=time.time()
 (lab/'feed-stop').unlink(missing_ok=True)
-feed=sp.Popen(['node',str(lab.parent/'live-feed.mjs'),kind],creationflags=m.FLAGS)
+feed=sp.Popen(['node',str(lab.parent/'live-feed.mjs'),lab.name],creationflags=m.FLAGS)
 try:primary()
 except Exception:
     traceback.print_exc();show();raise
 finally:
     (lab/'feed-stop').touch()
-    feed.wait(10)
+    assert feed.wait(45)==0

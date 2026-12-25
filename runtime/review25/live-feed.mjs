@@ -14,22 +14,27 @@ const tmp=fs.mkdtempSync(path.join(dir,'test-'));
 const store=new Store(path.join(tmp,'db.sqlite'));
 const agents=new SessionGraphAgents({stateDir:tmp});
 const feed=new HerdrChangeFeed({list:()=>herdrCall('pane.list'),onChange:()=>agents.invalidateInventory()});
-const reader=herdrReader({store,request:async (route,input)=>agents.session(input),onError:e=>console.log(e.message)});
+const reader=herdrReader({store,request:async (route,input)=>{
+  if(route==='/herdr/changes')return feed.changes(input.after,input.waitSeconds);
+  if(route==='/herdr/sessions'){
+    const list=await agents.list();
+    list.sessions=list.sessions.filter(x=>x.terminalId===pane.terminal_id);
+    return list;
+  }
+  return agents.session(input);
+},onError:e=>console.log(e.message)});
 let after,previous;
 const start=Date.now();
 try {
-  while(Date.now()-start<180000){
-    const change=await feed.changes(after,1);
-    after=change.seq;
-    if(change.changed){
-      const list=await agents.list();
-      list.sessions=list.sessions.filter(x=>x.terminalId===pane.terminal_id);
-      await reader.inventory(list);
-      await sleep(120);
+  reader.start();
+  while(Date.now()-start<240000){
+    await sleep(220);
+    if(store.now().seq!==after){
+      after=store.now().seq;
       const view=overlayView(store);
-      const current=JSON.stringify([list.sessions.map(r=>[r.state,r.background,r.focused]),view.pending.map(r=>r.messageId)]);
+      const current=JSON.stringify([view.sessions.map(r=>[r.state,r.background]),view.pending.map(r=>r.messageId)]);
       if(previous!==current){
-        previous=current;console.log(Date.now(),current);
+        previous=current;fs.appendFileSync(path.join(dir,'feed.log'),Date.now()+' '+current+'\n');
         fs.writeFileSync(path.join(dir,'view.json'),JSON.stringify({...view,ts:Date.now()}));
       }
     }

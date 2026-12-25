@@ -136,6 +136,13 @@ export class HerdrChangeFeed {
                 }
                 if (!row.event)
                     continue;
+                // A status notification invalidates the last full pane view. Otherwise
+                // idle -> working (status only) -> idle (metadata) can look unchanged.
+                if (/^pane[._]agent_status_changed$/.test(String(row.event))) {
+                    const paneId = row.data?.pane_id ?? row.data?.pane?.pane_id;
+                    if (paneId)
+                        projected.delete(paneId);
+                }
                 if (/^pane[._]updated$/.test(String(row.event))) {
                     const pane = row.data?.pane;
                     if (typeof pane?.pane_id === "string") {

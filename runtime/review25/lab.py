@@ -3,7 +3,9 @@ sys.path.insert(0,os.getcwd())
 import verify_park_matrix as m
 from verify_park_matrix import cli,get,read,move,wait,rpc,snap,launch,parking,ENV,ROOT
 kind=sys.argv[1]
-lab=ROOT/'runtime/review25'/kind
+lab=ROOT/'runtime/review25'/(kind+os.environ.get('LAB_RUN',''))
+if os.environ.get('LAB_CANDIDATE')=='1':
+ m.EXE=str(lab.parent/'candidate/herdr.exe')
 lab.mkdir(exist_ok=True)
 state=lab/'lab.json'
 def log(*a):print(time.strftime('%H:%M:%S'),*a,flush=True)
@@ -37,15 +39,17 @@ def init():
    time.sleep(.5)
   rpc('tab.close',{'tab_id':p['tab_id']});log('closed',p['pane_id'])
  finally:
-  if watcher and watcher.poll() is None:watcher.terminate();watcher.wait(10)
-  if server.poll() is None:cli('server','stop');server.wait(20)
+  try:
+   if watcher and watcher.poll() is None:watcher.terminate();watcher.wait(60)
+  finally:
+   if server.poll() is None:cli('server','stop');server.wait(60)
   log('server stopped',server.pid)
 if sys.argv[2]=='start':init();sys.exit()
 s=json.loads(state.read_text());m.RUN=R=pathlib.Path(s['run']);m.SESSION=s['session'];p=s['pane'];pid=p['pane_id']
 assert m.SESSION.startswith('park-matrix-') and m.SESSION in s['socket']
 os.environ.update(HERDR_SOCKET_PATH=s['socket'],HERDR_PARKING_RUNTIME=str(R),HERDR_SESSION=m.SESSION)
 ENV.update(HERDR_SOCKET_PATH=s['socket'],HERDR_SESSION=m.SESSION,HERDR_PARKING_RUNTIME=str(R))
-ENV.update(XDG_CONFIG_HOME=str(R/'config'),XDG_STATE_HOME=str(R/'state'))
+ENV.update(XDG_CONFIG_HOME=str(R/'config'),XDG_STATE_HOME=str(R/'state'),HERDR_BG_TASKS_DIR=str(R/'claude-bg'),HERDR_AGY_BG_DIR=str(R/'agy-bg'))
 os.environ.update(XDG_CONFIG_HOME=str(R/'config'),XDG_STATE_HOME=str(R/'state'))
 def live():return get(p)
 def sid():return parking.live_session(live())

@@ -4,7 +4,7 @@ def info():
 def settled():
     if not sid() or live()['agent_status'] in ['working','blocked']:return
     return ready()
-def watcher():return json.loads((R/'watcher-state.json').read_text('utf8'))
+def watcher():return wait(lambda:json.loads((R/'watcher-state.json').read_text('utf8')),4)
 def run():
     before=wait(settled,45)
     orig=info()

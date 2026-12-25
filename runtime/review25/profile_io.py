@@ -1,7 +1,7 @@
 import ctypes as c, collections, pathlib, sys
 d=c.WinDLL('dbghelp',use_last_error=True)
 h=c.c_void_p(-1)
-folder=pathlib.Path('F:/work/debug+dev/tmp/herdr-codex-authority-20260921/target/release')
+folder=pathlib.Path(__file__).resolve().parent
 assert d.SymInitializeW(h,str(folder),0)
 d.SymLoadModuleExW.restype=c.c_uint64
 addr=c.c_uint64(0x7ff729bb0000)
