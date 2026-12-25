@@ -219,14 +219,19 @@ def verify_idle(pane):
         raise RuntimeError("Codex is waiting for user input")
     screen = hidden_run([HERDR, "pane", "read", pane["pane_id"],
                          "--source", "recent", "--lines", "35"])
-    prompts = [line.lstrip()[1:] for line in screen.splitlines()
-               if line.lstrip().startswith("\u203a")]
+    lines = screen.splitlines()
+    prompts = [i for i, line in enumerate(lines) if line.lstrip().startswith("\u203a")]
     if not prompts:
         raise RuntimeError("Codex composer is not on screen")
-    suffix = screen.rsplit("›", 1)[0].splitlines()[-5:]
+    index = prompts[-1]
+    suffix = lines[max(0, index - 5):index]
     if any(re.match(r"^\s*[1-9]\d* background terminals? running\s+·\s+/ps\b", line, re.I) for line in suffix):
         raise RuntimeError("Codex background terminal still running")
-    raw_draft = prompts[-1]
+    raw_draft = lines[index].lstrip()[1:]
+    # A leading newline leaves a bare prompt with the draft on the next line.
+    # Both the classic blank separator and the newer bordered composer are valid.
+    if index + 1 < len(lines) and lines[index+1].strip() and not re.fullmatch(r"[─━]{8,}", lines[index+1].strip()):
+        raise RuntimeError("wrapped Codex composer draft must be preserved before parking")
     draft = "" if (raw_draft.strip() == "Ask Codex to do anything"
                    or TERMINAL_RESIDUE.fullmatch(raw_draft)) else raw_draft.strip()
     if pane.get("draft") or draft:
@@ -358,12 +363,15 @@ def empty_console_prompt(pane):
         return read_console_prompt(pane)
 
 
+def cleared_prompt_tail(line, cursor, agent):
+    tail = line[cursor:].strip()
+    return not tail or (agent in ("claude", "agy", "codex") and re.fullmatch(r"\u2500{12,}", tail) is not None)
+
+
 def console_prompt_is_empty(line, cursor, agent):
     if not re.fullmatch(r"PS [^>]+> ", line[:cursor]):
         return False
-    tail = line[cursor:].strip()
-    # These TUIs can leave their border (with spaces after PSReadLine clears) on the row where PowerShell redraws.
-    return not tail or (agent in ("claude", "agy") and re.fullmatch(r"\u2500{12,}", tail) is not None)
+    return cleared_prompt_tail(line, cursor, agent)
 
 
 def console_prompt_is_residue(line, cursor, agent):
@@ -371,8 +379,7 @@ def console_prompt_is_residue(line, cursor, agent):
     match = re.fullmatch(r"PS [^>]+> (.+)", line[:cursor])
     if not match or not _CONSOLE_ESCAPE_RESIDUE.fullmatch(match[1]):
         return False
-    tail = line[cursor:].strip()
-    return not tail or (agent in ("claude", "agy") and re.fullmatch(r"\u2500{12,}", tail) is not None)
+    return cleared_prompt_tail(line, cursor, agent)
 
 
 def read_console_prompt_line(pane):
@@ -679,9 +686,9 @@ def refresh_waiter(path):
     audit_one(record)
     pane = record["pane"]
     screen = hidden_run([HERDR, "pane", "read", pane["pane_id"],
-                         "--source", "recent", "--lines", "8"])
-    prompts = [line.strip() for line in screen.splitlines() if line.startswith(">")]
-    if not prompts or clean_waiter_input(prompts[-1]).strip() != ">":
+                         "--source", "visible", "--lines", "1000"])
+    lines = screen.rstrip().splitlines()
+    if not lines or clean_waiter_input(lines[-1]).rstrip() != ">":
         raise RuntimeError("waiter has input or no identifiable empty prompt")
     process = psutil.Process(record["waiter"]["pid"])
     argv = process.cmdline()

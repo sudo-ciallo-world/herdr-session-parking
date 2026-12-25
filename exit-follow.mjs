@@ -60,6 +60,12 @@ export class ExitFollow {
     for (const [paneId, record] of this.seen) {
       const pane = panes.get(paneId);
       if (!pane || pane.terminal_id !== record.terminal_id) { this.seen.delete(paneId); continue; }
+      // A parked waiter takes ownership of the terminal. Its later handoff to
+      // the resumed process can temporarily show only the login shell.
+      if (pane.tokens?.session_parked === 'true' || String(pane.agent ?? '').startsWith('parked-')) {
+        this.seen.delete(paneId);
+        continue;
+      }
       if (present.has(record.session) || parking.has(record.terminal_id)) continue;
       this.seen.delete(paneId);
       // A new session in the same pane (/clear) is not an exit.

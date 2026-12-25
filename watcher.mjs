@@ -9,7 +9,7 @@ import { backgroundBusyPanes } from './background-tasks.mjs';
 import { AgyReporter } from './agy-state.mjs';
 import { childRunningPanes, descendantTabs, families, identities, orphanedChildTabs, OrphanLinks, rebindParentLinks, spawnSource } from './spawn-links.mjs';
 import { MovementState } from './movement-state.mjs';
-import { CodexBackground, requestedMove, tail, transition } from './session-transition.mjs';
+import { CodexBackground, requestedMove, tail, transition, interruptedHandoff } from './session-transition.mjs';
 import { createHash } from 'node:crypto';
 import { RetentionWaker } from './retention-wake.mjs';
 import { ExitFollow, wakeParked } from './exit-follow.mjs';
@@ -325,9 +325,18 @@ async function reconcile() {
       }
       familyMemory = { epoch: connectionEpoch, map: next };
     }
+    const handoffs = new Map();
+    for (const [terminal, item] of pending) {
+      const pane = positions.get(terminal)?.pane;
+      if (!pane || pane.agent || !item.session || path.basename(item.session) !== item.session) continue;
+      const journal = path.join(runtime, 'parked', `${item.session}.json`);
+      if (fs.existsSync(journal) && interruptedHandoff(item, pane, JSON.parse(fs.readFileSync(journal, 'utf8'))))
+        handoffs.set(terminal, journal);
+    }
     // User rule 2026-12-05: parent /exit parks its children; parent resume wakes them.
     {
-      const follow = exitFollow.observe(snapshot, connectionEpoch, allowFamilyCleanup, Date.now(), parkingJobs);
+      const handingOff = new Set([...parkingJobs.keys(), ...handoffs.keys()]);
+      const follow = exitFollow.observe(snapshot, connectionEpoch, allowFamilyCleanup, Date.now(), handingOff);
       for (const item of follow.exitedNow) log('parent-exited', item);
       for (const session of follow.resumed) log('parent-resumed', { session });
       for (const params of follow.tokens) await pipe.call('pane.report_metadata', params);
@@ -450,6 +459,31 @@ async function reconcile() {
       if (parkingJobs.has(terminal)) continue;
       const session = sessionValue(pane);
       if ((!session && item.session) || (!session && !pane.agent)) {
+        const journal = handoffs.get(terminal);
+        if (!pane.agent && journal) {
+          if (startupPromise || parkingJobs.size >= 2 || item.retry_at > Date.now()) continue;
+          const before = await screenKey(pane);
+          item.retry_at = Date.now() + 3000;
+          if (before === item.shellKey) continue;
+          const job = (async () => {
+            try {
+              const result = JSON.parse(await parkingCommand(['restore-startup', '--state', journal]));
+              if (!result.restored && result.reason !== 'already-parked') {
+                if (result.reason === 'shell-has-input') item.shellKey = before;
+                hold(item, pane, result.reason, result.reason === 'shell-has-input'
+                  ? '待休眠：PowerShell 有输入' : '待休眠：等原终端就绪');
+                return;
+              }
+              if (pending.get(terminal) === item) pending.delete(terminal);
+              log('handoff-recovered', { pane: pane.pane_id, terminal, session: item.session });
+            } catch (error) {
+              if (defer(item, error)) log('handoff-deferred', { terminal, reason: item.reason });
+              item.label = errorLabel(item.reason);
+            } finally { parkingJobs.delete(terminal); save(); schedule(); }
+          })();
+          parkingJobs.set(terminal, job);
+          continue;
+        }
         // 2026-11-30：会话程序已经退出、窗格里只剩 PowerShell 时，没有东西可休眠；
         // 会话已在别的窗格续上就立刻撤销，否则等 10 分钟（防止刚启动还没识别）再撤销，不再永远挂「等会话识别」。
         if (!agentKind(pane)) {

@@ -1,5 +1,14 @@
 import { agentKind, sessionValue, parkingAction, waitReason } from './parking-policy.mjs';
 
+// Only continue the second half of a transition that already stopped its own
+// agent. Never treat an arbitrary shell in a reused tab as a recovery target.
+export function interruptedHandoff(item, pane, record) {
+  return !!item.session && !pane.agent && !sessionValue(pane)
+    && ['starting', 'stopping'].includes(record?.status)
+    && record.pane?.session_id === item.session && record.pane.terminal_id === item.terminal_id
+    && pane.terminal_id === item.terminal_id && pane.pane_id === record.pane.pane_id;
+}
+
 // Position is a guard, never a request. A marker move can change many positions.
 export function requestedMove(old, current, events) {
   if (!old?.below || !current.above || !current.pane.terminal_id) return false;
@@ -39,8 +48,8 @@ export function codexBackground(screen) {
 
 export async function tail(pipe, pane) {
   const result = await pipe.call('pane.read', { pane_id: pane.pane_id, source: 'recent',
-    lines: 18, format: 'text', strip_ansi: true });
-  return (result.read ?? result).text ?? '';
+    lines: 100, format: 'text', strip_ansi: true });
+  return ((result.read ?? result).text ?? '').trimEnd().split(/\r?\n/).slice(-18).join('\n');
 }
 
 export class CodexBackground {
@@ -54,13 +63,13 @@ export class CodexBackground {
       const key = JSON.stringify([sessionValue(pane), pane.agent_status]);
       let state = this.states.get(id);
       if (!state || key !== state.key) {
-        state = { key, active: pane.tokens?.bg_running === 'true', next: 0 };
+        state = { key, active: pane.tokens?.bg_running === 'true', next: 0, misses: 0 };
         this.states.set(id, state);
       }
       if (['idle', 'done', 'unknown'].includes(pane.agent_status) && now >= state.next) {
         const found = codexBackground(await tail(pipe, pane));
         if (found !== undefined) state.active = found;
-        state.next = state.active ? now + 3000 : Infinity;
+        state.next = state.active || (found === undefined && ++state.misses < 3) ? now + 3000 : Infinity;
       }
       if (state.active) busy.add(pane.pane_id);
     }
