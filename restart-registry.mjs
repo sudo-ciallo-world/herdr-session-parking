@@ -7,6 +7,13 @@ export const sameCwd = (a, b) => text(a) && text(b)
   && path.win32.normalize(a).replace(/\\+$/, '').toLowerCase()
     === path.win32.normalize(b).replace(/\\+$/, '').toLowerCase();
 const safeArg = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(value);
+// Launch options besides model and mode that must survive a restart. Paths may hold spaces and
+// backslashes, never quotes or shell characters, because manual sessions are typed into PowerShell.
+const switches = new Set(['--dangerously-skip-permissions', '--sandbox']);
+const safePath = value => typeof value === 'string' && /^[a-zA-Z]:[\\/][^"'`$;|&<>*?\r\n\0]*$/.test(value);
+const safeExtra = extra => Array.isArray(extra) && extra.every((arg, i) =>
+  switches.has(arg) || (arg === '--add-dir' ? safePath(extra[i + 1]) : extra[i - 1] === '--add-dir' && safePath(arg)));
+export const shellArg = arg => /^[a-zA-Z0-9_.:-]+$/.test(arg) ? arg : `'${arg}'`;
 
 export function loadRegistry(file, report = () => {}) {
   try {
@@ -55,11 +62,17 @@ function agyArguments(info) {
   const matches = info?.foreground_processes?.filter(process =>
     /^(?:agy|antigravity)(?:\.exe)?$/i.test(process.name ?? '') && Array.isArray(process.argv));
   if (matches?.length !== 1) return null;
-  const result = {};
+  const result = { extra: [] };
   const names = { '--conversation': 'session', '--model': 'model', '--mode': 'mode' };
   const argv = matches[0].argv.slice(1);
   for (let i = 0; i < argv.length; i++) {
     const [flag, ...inline] = argv[i].split('=');
+    if (switches.has(flag) && inline.join('=') !== 'false') result.extra.push(flag);
+    if (flag === '--add-dir') {
+      const folder = inline.length ? inline.join('=') : argv[++i];
+      if (safePath(folder)) result.extra.push(flag, folder);
+      continue;
+    }
     if (!Object.hasOwn(names, flag)) continue;
     const value = inline.length ? inline.join('=') : argv[++i];
     if (safeArg(value)) result[names[flag]] = value;
@@ -67,7 +80,7 @@ function agyArguments(info) {
   return result;
 }
 
-export async function observeRegistry(snapshot, prior, processInfo, keep = new Set()) {
+export async function observeRegistry(snapshot, prior, processInfo, keep = new Set(), fresh = () => true) {
   const tabs = new Map(snapshot.tabs.map(tab => [tab.tab_id, tab.label]));
   const names = new Map(snapshot.agents.filter(agent => agent.agent === 'agy')
     .map(agent => [agent.pane_id, agent.name ?? null]));
@@ -80,16 +93,17 @@ export async function observeRegistry(snapshot, prior, processInfo, keep = new S
     let agy = old?.agy ? { ...old.agy, running: false } : null;
     if (pane.agent === 'agy' && pane.tokens?.session_parked !== 'true') {
       const known = old?.agy;
-      if (known?.running && known.terminal_id === pane.terminal_id
-          && known.token === token && known.name === name) {
+      const same = known?.running && known.terminal_id === pane.terminal_id
+        && known.token === token && known.name === name && known.extra && known.launch_known;
+      const args = same && fresh(id) ? null : agyArguments(await processInfo(id));
+      if (same && !args) {
         agy = known;
       } else {
-        const args = agyArguments(await processInfo(id));
         agy = {
           running: true, token, terminal_id: pane.terminal_id, name,
           launch: name ? 'agent-start' : 'manual',
           session: token ?? args?.session ?? null,
-          model: args?.model ?? null, mode: args?.mode ?? null,
+          model: args?.model ?? null, mode: args?.mode ?? null, extra: args?.extra ?? [],
           launch_known: args !== null,
         };
       }
@@ -125,6 +139,7 @@ export function planRecovery(snapshot, rows, parked, restrict) {
     const blocked = pane.agent ? 'agent-present' : pane.terminal_id === saved.terminal_id ? 'same-terminal'
       : !saved.launch_known || !safeArg(saved.session)
       || (saved.model !== null && !safeArg(saved.model)) || (saved.mode !== null && !safeArg(saved.mode))
+      || !safeExtra(saved.extra ?? [])
       || !['manual', 'agent-start'].includes(saved.launch)
       || (saved.launch === 'agent-start' && !/^[a-z][a-z0-9_-]{0,31}$/.test(saved.name ?? ''))
       ? 'agy-launch-unknown' : null;
@@ -135,6 +150,7 @@ export function planRecovery(snapshot, rows, parked, restrict) {
 }
 
 export const resumeArgs = saved => [
+  ...(saved.extra ?? []),
   '--conversation', saved.session,
   ...(saved.model ? ['--model', saved.model] : []),
   ...(saved.mode ? ['--mode', saved.mode] : []),

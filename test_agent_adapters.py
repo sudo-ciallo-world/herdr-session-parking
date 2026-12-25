@@ -240,6 +240,13 @@ class ComposerResidue20261130(unittest.TestCase):
         self.assertFalse(agent_adapters.empty_agy_composer(
             "\n".join(["x", self.BORDER, "> hello", self.BORDER, "status"])))
 
+    def test_terminal_colour_reply_is_not_a_draft(self):
+        reply = "]11;rgb:0c0c/0c0c/0c0c"
+        for text, empty in ((reply, True), (reply + " hello", False), ("rgb:0c0c", False)):
+            with self.subTest(text=text):
+                self.assertEqual(agent_adapters.empty_agy_composer(
+                    "\n".join(["x", self.BORDER, "> " + text, self.BORDER, "status"])), empty)
+
     def test_background_shell_is_reported_specifically(self):
         screen = self.claude("❯") + "\n  bypass permissions on · 1 shell"
         self.assertEqual(agent_adapters.claude_composer_problem(screen),

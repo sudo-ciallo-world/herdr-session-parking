@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { emptyRegistry, loadRegistry, observeRegistry, parkedPanes, planRecovery,
-  resumeArgs, sameCwd, sameTarget, saveRegistry } from './restart-registry.mjs';
+  resumeArgs, sameCwd, shellArg, sameTarget, saveRegistry } from './restart-registry.mjs';
 
 const exec = promisify(execFile);
 const ownerScript = fileURLToPath(new URL('./restart-pipe-owner.py', import.meta.url));
@@ -24,6 +24,7 @@ export class RestartRecovery {
     this.file = path.join(runtime, 'restart-registry.json');
     this.data = loadRegistry(this.file, log);
     this.written = JSON.stringify(this.data);
+    this.observed = new Map();
   }
 
   commit(data) {
@@ -92,13 +93,15 @@ export class RestartRecovery {
     }
 
     const keep = new Set(recovery ? [...recovery.links, ...recovery.agy] : []);
+    // An agy closed and reopened between two snapshots keeps its old row, so reread options now and then.
     const panes = await observeRegistry(snapshot, this.data.panes, async pane_id => {
+      this.observed.set(pane_id, Date.now());
       try { return (await this.pipe.call('pane.process_info', { pane_id })).process_info; }
       catch (error) {
         this.log('restart-observe-failed', { pane: pane_id, message: error.message });
         return null;
       }
-    }, keep);
+    }, keep, id => Date.now() - (this.observed.get(id) ?? 0) < 600000);
     if (!valid()) return changed;
     this.commit({ ...this.data, panes, recovery });
     if (recovery?.agy.length && Date.now() >= recovery.next && !this.checking) {
@@ -160,7 +163,7 @@ export class RestartRecovery {
       await this.pipe.call('agent.start', { pane_id, kind: 'agy', name: item.name, args, timeout_ms: 90000 },
         { timeoutMs: 95000 });
     } else {
-      await this.pipe.call('pane.send_input', { pane_id, text: ['agy', ...args].join(' '), keys: ['enter'] });
+      await this.pipe.call('pane.send_input', { pane_id, text: ['agy', ...args.map(shellArg)].join(' '), keys: ['enter'] });
     }
     for (let attempt = 0; attempt < 45 && valid(); attempt++) {
       const { pane } = await this.pipe.call('pane.get', { pane_id });

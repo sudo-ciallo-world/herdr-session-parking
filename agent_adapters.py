@@ -46,7 +46,7 @@ def native_process(info, kind):
 
 # 2026-11-30: terminal size/focus reports sometimes leak into the composer as text such as
 # "6;168t" or "^[[I". Nobody types that; a composer holding only such residue is empty.
-TERMINAL_RESIDUE = re.compile(r"(?:\s*(?:(?:\^\[\[|\x1b\[)?(?:\d+;)+\d+t|(?:\^\[\[|\x1b\[)[IO]))*\s*")
+TERMINAL_RESIDUE = re.compile(r"(?:\s*(?:(?:\^\[\[|\x1b\[)?(?:\d+;)+\d+t|(?:\^\[\[|\x1b\[)[IO]|(?:\^\[|\x1b)?\]1[0-2];rgb:[0-9a-f]{1,4}(?:/[0-9a-f]{1,4}){2}(?:\^G|\x07|\^\[\\|\x1b\\)?))*\s*")
 
 
 CLAUDE_TOP = re.compile(r"[─━]{8,}(?:\s+[^─━\r\n]+[─━]*|[─━]+)?")

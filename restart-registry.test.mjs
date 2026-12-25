@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { emptyRegistry, loadRegistry, observeRegistry, planRecovery, resumeArgs,
-  sameTarget, saveRegistry } from './restart-registry.mjs';
+  sameTarget, saveRegistry, shellArg } from './restart-registry.mjs';
 
 const pane = { pane_id: 'w1:p1', tab_id: 't1', terminal_id: 'term1', cwd: 'C:\\Test',
   agent: 'agy', tokens: { spawned_by: 'parent', agy_title_session: 'conv-1' } };
@@ -75,4 +75,25 @@ test('bad files and valid JSON of the wrong shape both fall back to an empty reg
   saveRegistry(file, { ...emptyRegistry(), server: '3:1234.0000000' });
   assert.equal(loadRegistry(file).server, '3:1234.0000000');
   assert.equal(fs.existsSync(`${file}.tmp`), false);
+});
+
+test('keeps no-prompt and extra-folder options, and refreshes rows saved without them', async () => {
+  const argv = ['agy.exe', '--dangerously-skip-permissions', '--add-dir', 'F:\\my work\\x', '--model', 'gemini-4-neon-high'];
+  const full = async () => ({ foreground_processes: [{ name: 'agy.exe', argv }] });
+  const old = await observeRegistry(snap([pane], null), {}, info);
+  delete old['w1:p1'].agy.extra;
+  const saved = await observeRegistry(snap([pane], null), old, full);
+  const [manual] = plan(snap([shell]), saved).agy;
+  assert.deepEqual(resumeArgs(manual), ['--dangerously-skip-permissions', '--add-dir', 'F:\\my work\\x',
+    '--conversation', 'conv-1', '--model', 'gemini-4-neon-high']);
+  const reread = await observeRegistry(snap([pane], null), saved, info, new Set(), () => false);
+  assert.deepEqual(reread['w1:p1'].agy.extra, []);
+  assert.deepEqual(await observeRegistry(snap([pane], null), saved, async () => null, new Set(), () => false), saved);
+  const missed = await observeRegistry(snap([pane], null), {}, async () => null);
+  assert.equal(missed['w1:p1'].agy.launch_known, false);
+  assert.equal((await observeRegistry(snap([pane], null), missed, full))['w1:p1'].agy.launch_known, true);
+  assert.equal(shellArg('F:\\my work\\x'), "'F:\\my work\\x'");
+  assert.equal(shellArg('--add-dir'), '--add-dir');
+  saved['w1:p1'].agy.extra = ['--add-dir', "F:\\x'; calc"];
+  assert.equal(plan(snap([shell]), saved).skipped[0].reason, 'agy-launch-unknown');
 });
