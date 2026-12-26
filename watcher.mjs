@@ -427,7 +427,7 @@ async function reconcile() {
       } catch (error) {
         log('waiting-error', { message: reasonLine(error) });
         snapshot = (await pipe.call('session.snapshot')).snapshot;
-        waitingTabs = Object.values(waiting.slots).map(slot => snapshot.panes
+        waitingTabs = Object.values(waiting.slots).flat().map(slot => snapshot.panes
           .find(p => p.terminal_id === slot.terminal && p.agent_status === 'idle')?.tab_id).filter(Boolean);
       }
     }

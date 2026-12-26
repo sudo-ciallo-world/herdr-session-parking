@@ -32,10 +32,10 @@ export function emptyScreen(kind, screen) {
   }
   if (lines[i] !== mark || !border.test(lines[i-1]) || !border.test(lines[i+1])) return false;
   if (kind === 'agy') return before.some(s => s.includes('Antigravity CLI'))
-    && /\bctx 0\//i.test(footer) && !before.some(s => /^>\s+\S/.test(s) && !/^> \/(new|clear)$/.test(s));
+    && /\bctx 0\//i.test(footer) && !before.some(s => /^>\s+\S/.test(s) && !/^> \/(new|clear|model)$/.test(s));
   const header = before.findLastIndex(s => /Claude Code v\d/.test(s));
   return header >= 0 && i - header <= 5 && !before.slice(header).some(s => s.startsWith('❯'))
-    && /bypass permissions on/i.test(footer);
+    && /bypass permissions on|for shortcuts|shift\+tab to cycle/i.test(footer);
 }
 
 async function screenOf(pipe, pane_id) {
@@ -80,16 +80,17 @@ export class WaitingRoom {
   constructor({ notify, log, saved = {} }) {
     this.notify = notify;
     this.log = log;
-    this.slots = saved.slots ?? {};
+    // Older watcher state held one object per kind.
+    this.slots = Object.fromEntries(Object.entries(saved.slots ?? {})
+      .map(([kind, rows]) => [kind, Array.isArray(rows) ? rows : [rows]]));
     this.jobs = saved.jobs ?? {};
-    this.previous = new Set(saved.previous ?? []);
     this.attempts = saved.attempts ?? {};
     this.missing = {};
     this.verified = new Set();
   }
 
   toJSON() {
-    return { slots: this.slots, jobs: this.jobs, previous: [...this.previous], attempts: this.attempts };
+    return { slots: this.slots, jobs: this.jobs, attempts: this.attempts };
   }
 
   async candidates(pipe, snapshot, workspace, excluded, busy) {
@@ -101,9 +102,11 @@ export class WaitingRoom {
       && !excluded.has(p.terminal_id) && !busy.has(p.pane_id)
       && p.tokens?.agy_db_state !== 'working' && p.tokens?.bg_running !== 'true'
       && snapshot.panes.filter(q => q.tab_id === p.tab_id).length === 1);
+    const managed = new Set(snapshot.agents?.filter(a => a.name?.startsWith('ready-')).map(a => a.pane_id));
     const ready = (await Promise.all(panes.map(async p => {
       if (!emptyScreen(p.agent, await screenOf(pipe, p.pane_id))) return null;
-      if (!this.verified.has(identity(p)) && !await correctLaunch(pipe, p)) return null;
+      if ((managed.has(p.pane_id) || this.jobs[p.agent]?.terminal === p.terminal_id)
+        && !this.verified.has(identity(p)) && !await correctLaunch(pipe, p)) return null;
       return p;
     }))).filter(Boolean);
     this.verified = new Set(ready.map(identity));
@@ -119,12 +122,10 @@ export class WaitingRoom {
     for (const kind of kinds) {
       const options = ready.filter(p => p.agent === kind);
       const job = this.jobs[kind];
-      // Prefer a new/reset conversation over the old spare. Surplus tabs stay intact.
-      const selected = options.find(p => !this.previous.has(identity(p)) && p.terminal_id !== job?.terminal)
-        ?? options.find(p => p.terminal_id === this.slots[kind]?.terminal) ?? options[0];
-      if (selected) {
-        this.slots[kind] = { terminal: selected.terminal_id, pane: selected.pane_id };
-        tabs.push(selected.tab_id);
+      // One is a refill threshold, never a limit on visible empty conversations.
+      if (options.length) {
+        this.slots[kind] = options.map(p => ({ terminal: p.terminal_id, pane: p.pane_id }));
+        tabs.push(...options.map(p => p.tab_id));
         delete this.missing[kind];
         delete this.jobs[kind];
         continue;
@@ -156,7 +157,6 @@ export class WaitingRoom {
         this.log('waiting-start-error', { kind, pane: pane.pane_id, error: error.message });
       }).finally(this.notify);
     }
-    this.previous = new Set(ready.map(identity));
     return { snapshot, tabs };
   }
 

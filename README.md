@@ -12,7 +12,7 @@ Each workspace gets a separator line in the sidebar.
 
 ## Ready sessions
 
-The local `debug+dev` sidebar keeps one blank agy, Codex and Claude session under 等待中. A draft or active task moves a session into the regular list. Newly reset chats take priority over older spares. Unselected tabs stay open. The watcher combines events for 350 ms and checks editors about every three seconds when idle.
+The local `debug+dev` sidebar lists all eligible blank agy, Codex and Claude sessions under 等待中, including manual and reset chats. A draft or active task moves only that session into the regular list. The watcher refills a kind only when its last blank session is gone. It combines events for 350 ms and checks editors about every three seconds when idle.
 
 This machine-specific setup starts fully privileged interactive agents in `F:\work\debug+dev`. Review `commands` in `waiting-room.mjs` before installation. It verifies the shell directory, process arguments and empty editor, and sends no prompts. The `waiting` section in `runtime/watcher-state.json` lists slots and pending starts. Isolated runs with `HERDR_PARKING_RUNTIME` skip this feature.
 

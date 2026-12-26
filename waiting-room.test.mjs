@@ -52,21 +52,40 @@ test('only empty editors qualify, including after a reset', () => {
   assert.ok(!emptyScreen('codex', screens.codex.replace('0 in', '700 in')));
 });
 
-test('one slot per kind after running, before local/cloud, reset displaces spare without closing it', async () => {
+test('a reset joins the other blank tabs and using one leaves the rest in place', async () => {
   const { room, pipe, snapshot, calls, get } = fixture();
   const { tabs } = await room.reconcile(pipe, snapshot, options);
   assert.deepEqual(layoutPlan(snapshot, 'retention', workspace, { waitingTabs: tabs }).tabs.map(t => t.tab_id),
     ['retention', 'old', 'waiting', 'agy', 'codex', 'claude', 'divider']);
   get('old').screen = screens.claude;
-  for (let i = 0; i < 2; i++) assert.deepEqual((await room.reconcile(pipe, snapshot, options)).tabs,
+  for (const now of [1, 3000]) {
+    const next = await room.reconcile(pipe, snapshot, options, now);
+    assert.deepEqual(layoutPlan(snapshot, 'retention', workspace, { waitingTabs: next.tabs }).tabs.map(t => t.tab_id),
+      ['retention', 'waiting', 'agy', 'codex', 'claude', 'old', 'divider']);
+    assert.equal(room.slots.claude.length, 2);
+  }
+  get('claude').agent_status = 'working';
+  for (const now of [5000, 9000]) assert.deepEqual((await room.reconcile(pipe, snapshot, options, now)).tabs,
     ['agy', 'codex', 'old']);
   assert.ok(calls.every(c => c.method === 'pane.read' || c.method === 'pane.process_info'));
 });
 
-test('wrong folder, wrong flags, child, parking, busy or scrolled pane cannot fill a slot', async () => {
+test('manual Codex and ready Codex both stay, even across a watcher reload', async () => {
+  const { room, pipe, snapshot, get } = fixture();
+  snapshot.agents = [{ pane_id: 'codex', name: 'ready-codex-123' }];
+  Object.assign(get('old'), { agent: 'codex', args: [], screen: screens.codex });
+  const first = await room.reconcile(pipe, snapshot, options);
+  assert.deepEqual(first.tabs, ['agy', 'old', 'codex', 'claude']);
+  const restored = new WaitingRoom({ saved: JSON.parse(JSON.stringify(room)) });
+  assert.deepEqual((await restored.reconcile(pipe, snapshot, options)).tabs, first.tabs);
+  assert.equal(restored.slots.codex.length, 2);
+});
+
+test('wrong folder, wrong automatic launch flags, child, parking, busy or scrolled pane cannot fill a slot', async () => {
   for (const patch of [{ cwd: 'C:\\Users\\user' }, { args: [] }, { tokens: { spawned_by: 'x' } },
     { tokens: { session_parked: 'true' } }, { agent_status: 'working' }, { scroll: { offset_from_bottom: 2 } }]) {
     const { room, pipe, snapshot, get } = fixture();
+    snapshot.agents = [{ pane_id: 'agy', name: 'ready-agy-123' }];
     Object.assign(get('agy'), patch);
     assert.deepEqual((await room.reconcile(pipe, snapshot, options)).tabs, ['codex', 'claude']);
   }
