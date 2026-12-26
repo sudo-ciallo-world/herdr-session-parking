@@ -10,6 +10,20 @@
 - **在休眠的标签里按 Enter**，或者拖回线下面，就会打开原来那个对话，不会替你发消息。在提示处打的字会成为下一条消息。
 - 关掉 Herdr、重启 Windows 之后，休眠的会话还在。
 
+## 等待中
+
+本机 `debug+dev` 工作区在「运行中」下面保留 agy、Codex 和 Claude 各一个空白会话。直接点开输入即可。发起任务或留下草稿后，会话回到运行区，后台优先复用空白标签，缺位时再新开。重置会话后，确认输入框为空才移回等待中。多出的标签保留在原工作区。
+
+此机器的配置会在 `F:\work\debug+dev` 中使用以下免审批命令。使用前请核对目录及权限风险。
+
+```text
+agy --dangerously-skip-permissions
+codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust
+claude --permission-mode bypassPermissions
+```
+
+监听器合并 350 毫秒内的事件，空闲时约每 3 秒检查一次输入框。`runtime/watcher-state.json` 的 `waiting` 记录当前空位和启动情况，不保存输入框文字。设置 `HERDR_PARKING_RUNTIME` 的隔离环境不自动开启会话。
+
 ## 什么时候它不动手
 
 Agent 还在干活、在等你回答、输入框有没发的草稿、有后台命令在跑，或者启动参数它不认识时，它会等着，什么都不改。真正停进程前会再核对一次位置，及时拖回去就取消。
@@ -24,6 +38,6 @@ Agent 还在干活、在等你回答、输入框有没发的草稿、有后台�
 .\install.ps1
 ```
 
-它会注册一个无窗口的登录任务，靠 Herdr 的事件触发，不轮询。**这是给我自己一台电脑写的**：`install.ps1` 里有我的 Python 路径，还会登记到我自己的一个面板，运行前先改掉这几行。
+它会注册一个无窗口的登录任务。**这是给我自己一台电脑写的**，`install.ps1` 里有我的 Python 路径，还会登记到我自己的一个面板，运行前先改掉这几行。
 
 设计、恢复过程和测试证据见 [docs/operations.md](docs/operations.md)（英文）。

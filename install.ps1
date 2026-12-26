@@ -24,7 +24,7 @@ if (-not ($dashboard.jobs | Where-Object id -EQ 'herdr-session-parking')) {
     $dashboard.jobs += [pscustomobject]@{
         id = 'herdr-session-parking'
         name = 'Herdr Session Parking'
-        purpose = 'Automatically park completed conversations moved above the retention separator.'
+        purpose = 'Manage Herdr session parking and keep one blank agy, Codex and Claude ready in debug+dev.'
         task_name = $taskName
         project_dir = $root
         schedule = @{ kind = 'logon' }

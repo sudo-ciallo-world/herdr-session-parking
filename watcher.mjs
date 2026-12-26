@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { HerdrPipe } from '../herdr-phone-panel/src/herdr-pipe.mjs';
 import { reconcileLayout } from './sidebar-layout.mjs';
+import { WaitingRoom } from './waiting-room.mjs';
 import { agentKind, parkingAction, sessionValue, errorLabel } from './parking-policy.mjs';
 import { backgroundBusyPanes } from './background-tasks.mjs';
 import { AgyReporter } from './agy-state.mjs';
@@ -49,6 +50,9 @@ function loadSavedState() {
   }
 }
 const saved = loadSavedState();
+// Isolated recovery fixtures must never launch real agents.
+const waiting = process.env.HERDR_PARKING_RUNTIME ? null
+  : new WaitingRoom({ notify: schedule, log, saved: saved.waiting });
 const movement = new MovementState();
 let pending = new Map((saved.pending || []).map(item => [item.terminal_id, item]));
 let stream;
@@ -131,6 +135,7 @@ function save() {
     separator_terminal: separatorTerminal, parked_by_watcher: completed,
     pending: [...pending.values()], last_error: lastError, stats: pipe.stats,
     sidebar_layout: sidebarLayout,
+    waiting,
     frozen,
     retention_workspaces: retentionWorkspaces,
     startup_recovery: startupRecovery,
@@ -218,6 +223,7 @@ async function reconcile() {
   let hasAgy = false;
   let hasOrphanLinks = false;
   let registryFailed = false;
+  let hasWaiting = false;
   try {
     let snapshot = (await pipe.call('session.snapshot')).snapshot;
     if (connected) {
@@ -408,9 +414,26 @@ async function reconcile() {
     }
     subscriptions(snapshot);
     const inPlaceWakes = recentWakes();
+    let waitingTabs = [];
+    if (waiting && primaryWorkspace && connected) {
+      hasWaiting = true;
+      try {
+        const room = await waiting.reconcile(pipe, snapshot, {
+          workspace: primaryWorkspace, excluded: pending, busy: bgBusy,
+          allowStart: startupRestoreComplete && !registryFailed && !restartRecovery.data.recovery,
+        });
+        snapshot = room.snapshot;
+        waitingTabs = room.tabs;
+      } catch (error) {
+        log('waiting-error', { message: reasonLine(error) });
+        snapshot = (await pipe.call('session.snapshot')).snapshot;
+        waitingTabs = Object.values(waiting.slots).map(slot => snapshot.panes
+          .find(p => p.terminal_id === slot.terminal && p.agent_status === 'idle')?.tab_id).filter(Boolean);
+      }
+    }
     const layout = await reconcileLayout(
       pipe, snapshot, separatorTerminal, primaryWorkspace,
-      { retainedTerminals: new Set(pending.keys()), bgBusy, promoteTerminals: new Set(inPlaceWakes.keys()) });
+      { retainedTerminals: new Set(pending.keys()), bgBusy, promoteTerminals: new Set(inPlaceWakes.keys()), waitingTabs });
     snapshot = layout.snapshot;
     // Children only reach the retained side once the layout moved them under their parent.
     positions = positionMap(snapshot);
@@ -577,11 +600,11 @@ async function reconcile() {
     // Retry only an explicitly moved, pending session, including a saved draft.
     clearTimeout(retryTimer);
     const recovery = restartRecovery.data.recovery;
-    if (pending.size || (connected && (!startupRestoreComplete || recovery || registryFailed || hasAgy || hasBgBusy || hasOrphanLinks))) {
+    if (pending.size || (connected && (!startupRestoreComplete || recovery || registryFailed || hasAgy || hasBgBusy || hasOrphanLinks || hasWaiting))) {
       const retry = Math.min(
         connected && recovery && !restartRecovery.checking
           ? Math.max(500, recovery.links.length ? 2000 : recovery.next - Date.now()) : 15000,
-        hasBgBusy || hasAgy || orphanLinks.missing.size ? 3000 : 15000,
+        hasBgBusy || hasAgy || hasWaiting || orphanLinks.missing.size ? 3000 : 15000,
         15000,
         ...[...pending.values()]
           .filter(item => !parkingJobs.has(item.terminal_id))

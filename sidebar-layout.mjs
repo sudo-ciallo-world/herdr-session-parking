@@ -1,6 +1,7 @@
 import { primaryRetention, retentionMarkers, separatorPanes } from './retention-layout.mjs';
 import { agentKind, ownStatus } from './parking-policy.mjs';
 import { backgroundBusyPanes } from './background-tasks.mjs';
+import { waitingMarker } from './waiting-room.mjs';
 import {
   bgRunningMetadata, childMetadata, childPanes, childRunningMetadata, childRunningPanes, childRunningSource,
   parentTabs, spawnSource,
@@ -27,7 +28,7 @@ function compareKeys(a, b) {
 }
 
 export function layoutPlan(snapshot, retentionTerminal, retentionWorkspace,
-  { retainedTerminals = new Set(), bgBusy, promoteTerminals = new Set() } = {}) {
+  { retainedTerminals = new Set(), bgBusy, promoteTerminals = new Set(), waitingTabs = [] } = {}) {
   const retention = primaryRetention(snapshot, retentionTerminal, retentionWorkspace);
   if (!retention) return null;
   const tabs = snapshot.tabs.filter(tab => tab.workspace_id === retention.workspace_id);
@@ -81,8 +82,12 @@ export function layoutPlan(snapshot, retentionTerminal, retentionWorkspace,
     if (boundaryIndex < 0) throw new Error('retention tab missing');
     const retained = [];
     const active = [];
+    const waiting = waitingMarker(snapshot, marker.workspace_id);
+    const spares = waiting ? [waiting.tab_id, ...waitingTabs]
+      .map(id => rows.find(t => t.tab_id === id)).filter(Boolean) : [];
     for (const [index, tab] of rows.entries()) {
       if (tab.tab_id === marker.tab_id || tab.tab_id === divider?.tab_id) continue;
+      if (spares.includes(tab)) continue;
       if (parents.has(tab.tab_id)) continue;
       // An explicit upward drag remains a parking request until it completes or is cancelled.
       const ordinaryQueueTab = isQueue && snapshot.panes.filter(p => p.tab_id === tab.tab_id)
@@ -99,7 +104,7 @@ export function layoutPlan(snapshot, retentionTerminal, retentionWorkspace,
     active.sort((a, b) => compareKeys(
       sortKeys.get(a.tab_id) || terminalKey, sortKeys.get(b.tab_id) || terminalKey));
     const ordered = [...retained.flatMap(tab => withChildren(tab, rows)), rows[boundaryIndex],
-      ...active.flatMap(tab => withChildren(tab, rows))];
+      ...active.flatMap(tab => withChildren(tab, rows)), ...spares];
     if (divider?.workspace_id === marker.workspace_id) {
       ordered.push(...rows.filter(tab => tab.tab_id === divider.tab_id));
     }

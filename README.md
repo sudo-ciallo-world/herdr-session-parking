@@ -10,6 +10,12 @@ Each workspace gets a separator line in the sidebar.
 - **Press Enter in the parked tab**, or drag it back below the line, and the same conversation opens again. No message is sent. Text typed at the prompt becomes the next message.
 - Parked sessions survive closing Herdr or restarting Windows.
 
+## Ready sessions
+
+The local `debug+dev` sidebar keeps one blank agy, Codex and Claude session under 等待中. A draft or active task moves a session into the regular list. Newly reset chats take priority over older spares. Unselected tabs stay open. The watcher combines events for 350 ms and checks editors about every three seconds when idle.
+
+This machine-specific setup starts fully privileged interactive agents in `F:\work\debug+dev`. Review `commands` in `waiting-room.mjs` before installation. It verifies the shell directory, process arguments and empty editor, and sends no prompts. The `waiting` section in `runtime/watcher-state.json` lists slots and pending starts. Isolated runs with `HERDR_PARKING_RUNTIME` skip this feature.
+
 ## When it refuses
 
 It waits, and changes nothing, if the agent is still working, is waiting for your answer, has an unsent draft or a running background shell, or was started with options it does not know. The position is checked again right before the process is stopped, so dragging it back in time cancels the parking.
@@ -24,7 +30,7 @@ Windows, Node.js, Python 3 and a running Herdr. Run it inside Herdr, because it 
 .\install.ps1
 ```
 
-This registers a hidden logon task that listens to Herdr events; it does not poll. **It was written for one PC**: `install.ps1` contains my Python path and registers the task with a dashboard of mine. Change those lines before running it.
+This registers a hidden logon task that listens to Herdr events and checks for drafts. **It was written for one PC**. `install.ps1` contains my Python path and registers the task with a dashboard of mine. Change those lines before running it.
 
 ```bash
 node --test            # unit tests
