@@ -53,6 +53,7 @@ const saved = loadSavedState();
 // Isolated recovery fixtures must never launch real agents.
 const waiting = process.env.HERDR_PARKING_RUNTIME ? null
   : new WaitingRoom({ notify: schedule, log, saved: saved.waiting });
+let waitingCheckMs;
 const movement = new MovementState();
 let pending = new Map((saved.pending || []).map(item => [item.terminal_id, item]));
 let stream;
@@ -135,7 +136,7 @@ function save() {
     separator_terminal: separatorTerminal, parked_by_watcher: completed,
     pending: [...pending.values()], last_error: lastError, stats: pipe.stats,
     sidebar_layout: sidebarLayout,
-    waiting,
+    waiting, waiting_check_ms: waitingCheckMs,
     frozen,
     retention_workspaces: retentionWorkspaces,
     startup_recovery: startupRecovery,
@@ -417,6 +418,7 @@ async function reconcile() {
     let waitingTabs = [];
     if (waiting && primaryWorkspace && connected) {
       hasWaiting = true;
+      const checkStarted = performance.now();
       try {
         const room = await waiting.reconcile(pipe, snapshot, {
           workspace: primaryWorkspace, excluded: pending, busy: bgBusy,
@@ -429,6 +431,8 @@ async function reconcile() {
         snapshot = (await pipe.call('session.snapshot')).snapshot;
         waitingTabs = Object.values(waiting.slots).flat().map(slot => snapshot.panes
           .find(p => p.terminal_id === slot.terminal && p.agent_status === 'idle')?.tab_id).filter(Boolean);
+      } finally {
+        waitingCheckMs = Math.round((performance.now() - checkStarted) * 10) / 10;
       }
     }
     const layout = await reconcileLayout(

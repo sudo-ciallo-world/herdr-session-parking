@@ -14,6 +14,13 @@ const kinds = Object.keys(commands);
 const source = 'custom:waiting-room';
 const caption = '━━━━━━━━━ 等 待 中 ━━━━━━━━━━';
 const border = /^[─━]{5,}/;
+// agent.start needs a unique command target. Sidebar metadata is independent of it.
+const automaticName = (name, kind) => name?.match(/^(?:ready|wr)-(agy|claude|codex)-[0-9a-f]{8}$/)?.[1] === kind;
+
+function inUse(p, busy) {
+  return ['working', 'done', 'blocked'].includes(p.agent_status) || busy.has(p.pane_id)
+    || p.tokens?.agy_db_state === 'working' || p.tokens?.bg_running === 'true';
+}
 
 // Only inspect a viewport at the bottom. Never persist its text.
 export function emptyScreen(kind, screen) {
@@ -45,9 +52,16 @@ async function screenOf(pipe, pane_id) {
 }
 
 export async function correctLaunch(pipe, pane) {
-  const { process_info } = await pipe.call('pane.process_info', { pane_id: pane.pane_id });
-  return process_info.foreground_processes.some(proc => {
-    if (proc.name.toLowerCase().replace(/\.exe$/, '') !== pane.agent || !inProject(proc.cwd)) return false;
+  let process_info;
+  try {
+    ({ process_info } = await pipe.call('pane.process_info', { pane_id: pane.pane_id }));
+  } catch (error) {
+    if (error.code === 'timeout') return false;
+    throw error;
+  }
+  // The API omits empty process lists while the shell hands off to the harness.
+  return (process_info?.foreground_processes ?? []).some(proc => {
+    if (proc.name?.toLowerCase().replace(/\.exe$/, '') !== pane.agent || !inProject(proc.cwd)) return false;
     const args = proc.argv ?? [];
     if (pane.agent === 'claude') return args[args.lastIndexOf('--permission-mode') + 1] === 'bypassPermissions'
       && args.includes('--permission-mode');
@@ -85,71 +99,147 @@ export class WaitingRoom {
       .map(([kind, rows]) => [kind, Array.isArray(rows) ? rows : [rows]]));
     this.jobs = saved.jobs ?? {};
     this.attempts = saved.attempts ?? {};
+    this.refills = saved.refills ?? {};
+    this.stalled = saved.stalled ?? {};
     this.missing = {};
+    this.uncertain = new Map();
     this.verified = new Set();
   }
 
   toJSON() {
-    return { slots: this.slots, jobs: this.jobs, attempts: this.attempts };
+    return { slots: this.slots, jobs: this.jobs, attempts: this.attempts,
+      refills: this.refills, stalled: this.stalled };
+  }
+
+  async syncNames(pipe, snapshot, workspace) {
+    const managed = new Set();
+    const names = new Map(snapshot.agents?.map(a => [a.pane_id, a.name]));
+    for (const p of snapshot.panes) {
+      if (p.workspace_id !== workspace || !inProject(p.cwd) || !kinds.includes(p.agent)
+          || p.tokens?.spawned_by || p.tokens?.session_parked) continue;
+      const name = names.get(p.pane_id);
+      const owned = automaticName(name, p.agent) || (name === p.agent &&
+        (this.jobs[p.agent]?.terminal === p.terminal_id || p.tokens?.waiting_alias === name));
+      if (owned || name?.startsWith(`ready-${p.agent}-`)) managed.add(p.pane_id);
+      const old = p.tokens?.waiting_alias;
+      if (owned && (!p.display_agent || p.display_agent === p.agent)) {
+        if (p.display_agent === p.agent && old === name) continue;
+      } else if (!old || owned) continue;
+      try {
+        await pipe.call('pane.report_metadata', { pane_id: p.pane_id, agent: p.agent, source,
+          ...(owned ? { display_agent: p.agent } : { clear_display_agent: true }),
+          tokens: { waiting_alias: owned ? name : null } });
+      } catch (error) {
+        this.log('waiting-name-error', { pane: p.pane_id, error: error.message });
+      }
+    }
+    return managed;
   }
 
   async candidates(pipe, snapshot, workspace, excluded, busy) {
+    const managed = await this.syncNames(pipe, snapshot, workspace);
     const parents = new Set(parentTabs(snapshot).values());
     const panes = snapshot.panes.filter(p => p.workspace_id === workspace && inProject(p.cwd)
-      && kinds.includes(p.agent) && p.agent_status === 'idle' && !p.tokens?.spawned_by
+      && kinds.includes(p.agent) && ['idle', 'unknown'].includes(p.agent_status) && !p.tokens?.spawned_by
       && !p.scroll?.offset_from_bottom
       && !parents.has(p.tab_id) && !p.tokens?.session_parked && !p.tokens?.parking_hold
       && !excluded.has(p.terminal_id) && !busy.has(p.pane_id)
       && p.tokens?.agy_db_state !== 'working' && p.tokens?.bg_running !== 'true'
       && snapshot.panes.filter(q => q.tab_id === p.tab_id).length === 1);
-    const managed = new Set(snapshot.agents?.filter(a => a.name?.startsWith('ready-')).map(a => a.pane_id));
+    const occupied = new Set();
+    const uncertain = new Set();
+    const noisy = new Set();
     const ready = (await Promise.all(panes.map(async p => {
-      if (!emptyScreen(p.agent, await screenOf(pipe, p.pane_id))) return null;
-      if ((managed.has(p.pane_id) || this.jobs[p.agent]?.terminal === p.terminal_id)
-        && !this.verified.has(identity(p)) && !await correctLaunch(pipe, p)) return null;
+      const screen = await screenOf(pipe, p.pane_id);
+      if (!emptyScreen(p.agent, screen)) {
+        const prompt = { agy: /^ *>/m, claude: /^ *❯/m, codex: /^ *›/m }[p.agent];
+        if (prompt.test(screen)) occupied.add(p.terminal_id);
+        else if (managed.has(p.pane_id) || this.jobs[p.agent]?.terminal === p.terminal_id
+          || this.slots[p.agent]?.some(slot => slot.terminal === p.terminal_id)) uncertain.add(p.terminal_id);
+        if (p.agent === 'agy' && /^ *> *\[\?2027;\d\$y\s*$/m.test(screen)) noisy.add(p.terminal_id);
+        return null;
+      }
+      if (p.agent_status === 'unknown' || ((managed.has(p.pane_id) || this.jobs[p.agent]?.terminal === p.terminal_id)
+        && !this.verified.has(identity(p)) && !await correctLaunch(pipe, p))) {
+        uncertain.add(p.terminal_id);
+        return null;
+      }
       return p;
     }))).filter(Boolean);
     this.verified = new Set(ready.map(identity));
-    return ready;
+    return { ready, occupied, uncertain, noisy };
   }
 
   async reconcile(pipe, snapshot, { workspace, excluded, busy, allowStart }, now = Date.now()) {
     if (!workspace || snapshot.workspaces.find(w => w.label === 'debug+dev')?.workspace_id !== workspace)
       return { snapshot, tabs: [] };
     snapshot = await ensureMarker(pipe, snapshot, workspace);
-    const ready = await this.candidates(pipe, snapshot, workspace, excluded, busy);
+    const { ready, occupied, uncertain, noisy } = await this.candidates(pipe, snapshot, workspace, excluded, busy);
+    const liveById = new Map(snapshot.panes.map(p => [p.terminal_id, p]));
+    this.uncertain = new Map([...uncertain].map(id => [id, this.uncertain.get(id) ?? now]));
     const tabs = [];
     for (const kind of kinds) {
       const options = ready.filter(p => p.agent === kind);
+      const blanks = new Set(options.map(p => p.terminal_id));
+      // Remember each consumed terminal once, including while another replacement boots.
+      // A quick return to the empty editor cancels that request. Closing extras, scrolling,
+      // moving workspaces and parking are not usage.
+      const due = this.refills[kind] ??= [];
+      for (const { terminal } of this.slots[kind] ?? []) {
+        const p = liveById.get(terminal);
+        if (p?.agent === kind && p.workspace_id === workspace && !blanks.has(terminal)
+            && (inUse(p, busy) || occupied.has(terminal)) && !due.includes(terminal)) due.push(terminal);
+      }
+      const remove = id => { if (due.includes(id)) due.splice(due.indexOf(id), 1); };
+      for (const id of blanks) remove(id);
       const job = this.jobs[kind];
-      // One is a refill threshold, never a limit on visible empty conversations.
-      if (options.length) {
-        this.slots[kind] = options.map(p => ({ terminal: p.terminal_id, pane: p.pane_id }));
+      const updating = (this.slots[kind] ?? []).filter(({ terminal }) =>
+        uncertain.has(terminal) && now - this.uncertain.get(terminal) < 15000);
+      if (options.length || updating.length) {
+        this.slots[kind] = [...options.map(p => ({ terminal: p.terminal_id, pane: p.pane_id })), ...updating];
         tabs.push(...options.map(p => p.tab_id));
-        delete this.missing[kind];
+      } else delete this.slots[kind];
+      const stalled = liveById.get(this.stalled[kind]);
+      if (!stalled || blanks.has(stalled.terminal_id) || inUse(stalled, busy)) delete this.stalled[kind];
+      if (job) {
+        const live = liveById.get(job.terminal);
+        const taken = live && (live.agent && live.agent !== kind || live.agent === kind
+          && ['working', 'done'].includes(live.agent_status) && now >= job.until - 40000);
+        if (blanks.has(job.terminal)) {
+          remove(job.replaces);
+          delete this.stalled[kind];
+          this.log('waiting-ready', { kind, pane: live.pane_id });
+        } else if (!taken && (live || !job.terminal)) {
+          // Codex can draw its prompt well before the footer and process list appear.
+          const deadline = noisy.has(job.terminal) ? job.until - 40000 : job.until + 120000;
+          if (now < deadline && (!job.error || live?.agent === kind || /timed out|timeout/i.test(job.error))) continue;
+          // One fallback for an unrecognized startup (including leaked terminal replies).
+          // Never type into it, close it or fill the workspace with retry tabs.
+          if (live && this.stalled[kind]) continue;
+          if (live) this.stalled[kind] = job.terminal;
+          this.log('waiting-timeout', { kind, pane: live?.pane_id });
+        }
         delete this.jobs[kind];
+      }
+      if (options.length && !due.length) {
+        delete this.missing[kind];
         continue;
       }
-      delete this.slots[kind];
-      if (job) {
-        const live = snapshot.panes.find(p => p.terminal_id === job.terminal);
-        // A startup/trust dialog or an unrecognized new UI must not spawn endless tabs.
-        if (live && (!live.agent || now < job.until - 40000 || (live.agent === kind && live.agent_status !== 'working'
-          && live.agent_status !== 'done' && !live.focused && !live.title))) continue;
-        if (!job.terminal && now < job.until) continue;
-        delete this.jobs[kind];
-      }
+      if (!due.length && [...this.uncertain].some(([id, since]) =>
+        liveById.get(id)?.agent === kind && now - since < 15000)) continue;
       this.missing[kind] ??= now;
       if (!allowStart || now - this.missing[kind] < 1500) continue;
       const times = (this.attempts[kind] ?? []).filter(t => now - t < 60000);
       if (times.length >= 3) continue;
       this.attempts[kind] = [...times, now];
-      const pending = this.jobs[kind] = { until: now + 60000 };
+      const pending = this.jobs[kind] = { until: now + 60000, replaces: due[0] };
       // Creation is serialized with layout. Shell and harness startup must not block other moves.
       const { root_pane: pane } = await pipe.call('tab.create', {
         workspace_id: workspace, cwd, label: kind, focus: false,
       });
       pending.terminal = pane.terminal_id;
+      pending.name = snapshot.agents?.some(a => a.name === kind)
+        ? `wr-${kind}-${randomUUID().slice(0, 8)}` : kind;
       delete this.missing[kind];
       this.log('waiting-created', { kind, pane: pane.pane_id });
       void this.launch(pipe, pane, kind, pending).catch(error => {
@@ -170,7 +260,7 @@ export class WaitingRoom {
       if (!screen) continue;
       if (!/^PS F:\\work\\debug\+dev>$/i.test(screen.split(/\r?\n/).at(-1))) continue;
       await pipe.call('agent.start', { pane_id: pane.pane_id, kind,
-        name: `ready-${kind}-${randomUUID().slice(0, 8)}`, args: commands[kind], timeout_ms: 45000 },
+        name: job.name, args: commands[kind], timeout_ms: 45000 },
       { timeoutMs: 50000 });
       job.started = Date.now();
       return;
