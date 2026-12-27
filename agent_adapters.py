@@ -553,7 +553,9 @@ def agy_resume(entry, native_args, session, effective):
     # agy encodes the reasoning tier in each model's ID/display label; passing
     # --effort on the base display name is rejected and silently falls back to default.
     if effort:
-        if match := re.fullmatch(r"gemini (?:4 )?(neon|hydrogen|carbon)", model, re.I):
+        if re.fullmatch(r"gemini helium", model, re.I):
+            model, effort = "gemini-helium-" + effort, None
+        elif match := re.fullmatch(r"gemini (?:4 )?(neon|hydrogen|carbon)", model, re.I):
             model, effort = "gemini-4-" + match[1].lower() + "-" + effort, None
         else:
             tier = AGY_EFFORT_LABELS.get(effort.lower(), effort.title())
