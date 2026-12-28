@@ -1,0 +1,112 @@
+last_check_unix = 1798437172
+last_result = "checked"
+
+[agents.agy]
+cached_version = "2026.10.05.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.amp]
+cached_version = "2026.07.09.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.claude]
+cached_version = "2026.10.11.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.cline]
+cached_version = "2026.09.11.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.codex]
+cached_version = "2026.10.11.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.copilot]
+cached_version = "2026.12.05.2"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.cursor]
+cached_version = "2026.08.03.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.devin]
+cached_version = "2026.06.15.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.droid]
+cached_version = "2026.06.10.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.gemini]
+cached_version = "2026.06.10.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.grok]
+cached_version = "2026.10.05.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.hermes]
+cached_version = "2026.07.24.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.kilo]
+cached_version = "2026.06.10.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.kimi]
+cached_version = "2026.06.10.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.kiro]
+cached_version = "2026.09.19.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.letta]
+cached_version = "2026.08.24.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.maki]
+cached_version = "2026.07.09.2"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.muse]
+cached_version = "2026.08.26.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.opencode]
+cached_version = "2026.06.10.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.pi]
+cached_version = "2026.10.01.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.qodercli]
+cached_version = "2026.06.10.1"
+last_checked_unix = 1798437172
+last_result = "current"
+
+[agents.qwen]
+cached_version = "2026.08.14.1"
+last_checked_unix = 1798437172
+last_result = "current"
