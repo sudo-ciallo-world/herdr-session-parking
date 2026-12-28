@@ -61,7 +61,7 @@ test('only empty editors qualify, including after a reset', () => {
   assert.ok(!emptyScreen('codex', screens.codex.replace('0 in', '700 in')));
 });
 
-test('a reset joins the other blanks and using one refills it alongside the remaining blank', async () => {
+test('a reset joins the other blanks and the remaining blank covers the next use', async () => {
   const { room, pipe, snapshot, calls, get } = fixture();
   const { tabs } = await room.reconcile(pipe, snapshot, options);
   assert.deepEqual(layoutPlan(snapshot, 'retention', workspace, { waitingTabs: tabs }).tabs.map(t => t.tab_id),
@@ -76,13 +76,10 @@ test('a reset joins the other blanks and using one refills it alongside the rema
   get('claude').agent_status = 'working';
   for (const now of [5000, 9000]) assert.deepEqual((await room.reconcile(pipe, snapshot, options, now)).tabs,
     ['agy', 'codex', 'old']);
-  assert.deepEqual(calls.filter(c => c.method === 'tab.create').map(c => c.args.label), ['claude']);
-  Object.assign(get('new'), { agent: 'claude', agent_status: 'idle', screen: screens.claude });
   for (const now of [10000, 20000, 90000]) {
-    assert.deepEqual((await room.reconcile(pipe, snapshot, options, now)).tabs, ['agy', 'codex', 'old', 'new']);
+    assert.deepEqual((await room.reconcile(pipe, snapshot, options, now)).tabs, ['agy', 'codex', 'old']);
   }
-  assert.equal(calls.filter(c => c.method === 'tab.create').length, 1);
-  assert.deepEqual(room.refills.claude, []);
+  assert.ok(!calls.some(c => /create|close|send/.test(c.method)));
 });
 
 test('manual Codex and ready Codex both stay, even across a watcher reload', async () => {
@@ -146,6 +143,35 @@ test('a late Codex footer and a process timeout do not duplicate or block anothe
   assert.ok(!calls.some(c => c.method === 'tab.create'));
 });
 
+test('a live Codex still handing off from PowerShell after three minutes gets one bounded extension', async () => {
+  for (const slow of [true, false]) {
+    const { room, pipe, snapshot, get, calls } = fixture();
+    const p = get('codex');
+    room.jobs.codex = { terminal: 'codex', until: 60000, error: 'timed out' };
+    Object.assign(p, { agent: undefined, agent_status: 'unknown', screen: 'PS F:\\work\\debug+dev> codex' });
+    const orig = pipe.call;
+    let queries = 0;
+    pipe.call = async (method, args) => {
+      if (method !== 'pane.process_info') return orig(method, args);
+      queries++;
+      return {process_info: {foreground_processes: [{
+        name: 'codex.exe', cwd, argv: slow ? commands.codex : [],
+      }]}};
+    };
+    for (const now of [120000, 179000, 181000, 185000, 200000]) await room.reconcile(pipe, snapshot, options, now);
+    assert.equal(queries, 1);
+    assert.equal(calls.filter(c => c.method === 'tab.create').length, slow ? 0 : 1);
+    if (slow) {
+      const restored = new WaitingRoom({ saved: JSON.parse(JSON.stringify(room)), notify() {}, log() {} });
+      for (const now of [210000, 270000]) await restored.reconcile(pipe, snapshot, options, now);
+      Object.assign(p, { agent: 'codex', agent_status: 'idle', screen: screens.codex });
+      for (const now of [280000, 400000]) await restored.reconcile(pipe, snapshot, options, now);
+      assert.equal(restored.jobs.codex, undefined);
+      assert.ok(!calls.some(c => c.method === 'tab.create'));
+    }
+  }
+});
+
 test('refill is single flight and uses exact flags, with no keyboard input', async () => {
   const { room, pipe, snapshot, calls, get } = fixture();
   get('codex').screen = '› draft';
@@ -168,27 +194,29 @@ test('a newly created shell in the home folder is never started', async () => {
   assert.ok(!calls.some(c => c.method === 'agent.start'));
 });
 
-test('each harness replaces two uses in sequence even through reload and overlapping startup', async () => {
+test('two uses require only one new blank, even with a legacy queue and a restart during startup', async () => {
   for (const kind of Object.keys(screens)) {
     const { room, pipe, snapshot, calls, get } = fixture();
     Object.assign(get('old'), { agent: kind, screen: screens[kind] });
     await room.reconcile(pipe, snapshot, options, 0);
     get(kind).agent_status = 'working';
     for (const t of [10, 1600]) await room.reconcile(pipe, snapshot, options, t);
+    assert.ok(!calls.some(c => c.method === 'tab.create'));
     get('old').agent_status = 'done';
-    await room.reconcile(pipe, snapshot, options, 1700);
-    const restored = new WaitingRoom({ saved: JSON.parse(JSON.stringify(room)), notify() {}, log() {} });
+    for (const t of [1700, 3300]) await room.reconcile(pipe, snapshot, options, t);
+    const saved = JSON.parse(JSON.stringify(room));
+    saved.refills = { [kind]: [kind, 'old'] };
+    saved.jobs[kind].replaces = kind;
+    const restored = new WaitingRoom({ saved, notify() {}, log() {} });
+    for (const t of [4000, 6000]) await restored.reconcile(pipe, snapshot, options, t);
     Object.assign(get('new'), { agent: kind, agent_status: 'idle', screen: screens[kind] });
-    for (const t of [3000, 5000]) await restored.reconcile(pipe, snapshot, options, t);
-    assert.deepEqual(calls.filter(c => c.method === 'tab.create').map(c => c.args.label), [kind, kind]);
-    Object.assign(get('new2'), { agent: kind, agent_status: 'idle', screen: screens[kind] });
-    for (const t of [6000, 100000]) await restored.reconcile(pipe, snapshot, options, t);
-    assert.deepEqual(restored.slots[kind].map(s => s.pane), ['new', 'new2']);
-    assert.equal(calls.filter(c => c.method === 'tab.create').length, 2);
+    for (const t of [7000, 10000, 100000]) await restored.reconcile(pipe, snapshot, options, t);
+    assert.deepEqual(restored.slots[kind].map(s => s.pane), ['new']);
+    assert.deepEqual(calls.filter(c => c.method === 'tab.create').map(c => c.args.label), [kind]);
   }
 });
 
-test('a draft gets a replacement, a quick redraw or scrolling past the prompt does not consume an extra', async () => {
+test('a draft, quick redraw or scrolling cannot force a refill while another blank remains', async () => {
   const { room, pipe, snapshot, calls, get } = fixture();
   get('old').screen = screens.claude;
   await room.reconcile(pipe, snapshot, options, 0);
@@ -203,8 +231,61 @@ test('a draft gets a replacement, a quick redraw or scrolling past the prompt do
   await room.reconcile(pipe, snapshot, options, 5000);
   get('old').screen = screens.claude.replace('❯', '❯ draft');
   for (const t of [6000, 8000]) await room.reconcile(pipe, snapshot, options, t);
+  assert.ok(!calls.some(c => c.method === 'tab.create'));
+  get('claude').agent_status = 'working';
+  for (const t of [9000, 11000]) await room.reconcile(pipe, snapshot, options, t);
   assert.deepEqual(calls.filter(c => c.method === 'tab.create').map(c => c.args.label), ['claude']);
   assert.ok(!JSON.stringify(room).includes('draft'));
+});
+
+test('a previous agy color reply stays out of Waiting and cannot trigger an extra startup', async () => {
+  for (const prefix of [']11', '11', '1']) {
+    const { pipe, snapshot, calls, get } = fixture();
+    const leak = screens.agy.replace('>', `> ${prefix};rgb:0c0c/0c0c/0c0c`);
+    Object.assign(get('old'), { agent: 'agy', screen: leak });
+    const room = new WaitingRoom({ notify() {}, log() {}, saved: {
+      jobs: { agy: { terminal: 'old', until: 60000 } }, refills: { agy: ['stale'] },
+    } });
+    for (const t of [0, 20000, 60000, 180000, 190000, 220000]) {
+      assert.deepEqual((await room.reconcile(pipe, snapshot, options, t)).tabs, ['agy', 'codex', 'claude']);
+    }
+    assert.equal(room.jobs.agy, undefined);
+    assert.ok(!calls.some(c => /create|send|close/.test(c.method)));
+    assert.ok(!JSON.stringify(room).includes('rgb'));
+  }
+});
+
+test('a temporarily incomplete blank editor does not cause a second startup', async () => {
+  for (const kind of Object.keys(screens)) {
+    const { room, pipe, snapshot, calls, get } = fixture();
+    await room.reconcile(pipe, snapshot, options, 0);
+    get(kind).screen = screens[kind].split(/\n(?:Context|Gemini|⏵⏵)/)[0];
+    for (const now of [100, 3000, 9000]) await room.reconcile(pipe, snapshot, options, now);
+    get(kind).screen = screens[kind];
+    await room.reconcile(pipe, snapshot, options, 10000);
+    assert.ok(!calls.some(c => c.method === 'tab.create'));
+  }
+});
+
+test('a slow automatic editor after watcher recovery gets a redraw grace period', async () => {
+  const { room, pipe, snapshot, calls, get } = fixture();
+  snapshot.agents = [{ pane_id: 'codex', name: 'wr-codex-12345678' }];
+  get('codex').screen = '› Ask Codex to do anything';
+  for (const now of [0, 4000, 12000]) await room.reconcile(pipe, snapshot, options, now);
+  get('codex').screen = screens.codex;
+  for (const now of [13000, 20000]) await room.reconcile(pipe, snapshot, options, now);
+  assert.ok(!calls.some(c => c.method === 'tab.create'));
+});
+
+test('only an exact startup reply shortens the fallback timer, never a draft containing it', async () => {
+  for (const prefix of ['', 'explain ']) {
+    const { room, pipe, snapshot, calls, get } = fixture();
+    get('agy').screen = screens.agy.replace('>', `> ${prefix}1;rgb:0c0c/0c0c/0c0c`);
+    room.jobs.agy = { terminal: 'agy', until: 60000 };
+    for (const t of [0, 18000, 20000, 22000]) await room.reconcile(pipe, snapshot, options, t);
+    assert.equal(calls.filter(c => c.method === 'tab.create').length, prefix ? 0 : 1);
+    assert.ok(!calls.some(c => /send|close|prompt/.test(c.method)));
+  }
 });
 
 test('a leaked reply is not blank, one bounded fallback survives reload without touching input', async () => {

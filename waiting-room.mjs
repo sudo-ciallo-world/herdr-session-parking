@@ -14,6 +14,9 @@ const kinds = Object.keys(commands);
 const source = 'custom:waiting-room';
 const caption = '━━━━━━━━━ 等 待 中 ━━━━━━━━━━';
 const border = /^[─━]{5,}/;
+const prompt = { agy: '>', claude: '❯', codex: '›' };
+const emptyCodex = /^›(?:\s+Ask Codex to do anything)?$/;
+const terminalReply = /^ *> *(?:\[\?2027;\d\$y|(?:\]?11|1);rgb:[\da-f]{4}\/[\da-f]{4}\/[\da-f]{4}) *\r?$/im;
 // agent.start needs a unique command target. Sidebar metadata is independent of it.
 const automaticName = (name, kind) => name?.match(/^(?:ready|wr)-(agy|claude|codex)-[0-9a-f]{8}$/)?.[1] === kind;
 
@@ -25,13 +28,13 @@ function inUse(p, busy) {
 // Only inspect a viewport at the bottom. Never persist its text.
 export function emptyScreen(kind, screen) {
   const lines = screen.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const mark = { agy: '>', claude: '❯', codex: '›' }[kind];
+  const mark = prompt[kind];
   const i = lines.findLastIndex(s => s.startsWith(mark));
   if (i < 1) return false;
   const before = lines.slice(0, i);
   const footer = lines.slice(i + 1).join(' ');
   if (kind === 'codex') {
-    return /^›(?:\s+Ask Codex to do anything)?$/.test(lines[i])
+    return emptyCodex.test(lines[i])
       && before.some(s => s.includes('OpenAI Codex (v'))
       && !before.some(s => s.startsWith(mark))
       && /Context 100% left\s*·\s*0 in\b/.test(footer)
@@ -97,9 +100,9 @@ export class WaitingRoom {
     // Older watcher state held one object per kind.
     this.slots = Object.fromEntries(Object.entries(saved.slots ?? {})
       .map(([kind, rows]) => [kind, Array.isArray(rows) ? rows : [rows]]));
+    // Keep in-flight launches, but ignore the obsolete per-use refill queue.
     this.jobs = saved.jobs ?? {};
     this.attempts = saved.attempts ?? {};
-    this.refills = saved.refills ?? {};
     this.stalled = saved.stalled ?? {};
     this.missing = {};
     this.uncertain = new Map();
@@ -107,8 +110,7 @@ export class WaitingRoom {
   }
 
   toJSON() {
-    return { slots: this.slots, jobs: this.jobs, attempts: this.attempts,
-      refills: this.refills, stalled: this.stalled };
+    return { slots: this.slots, jobs: this.jobs, attempts: this.attempts, stalled: this.stalled };
   }
 
   async syncNames(pipe, snapshot, workspace) {
@@ -146,17 +148,23 @@ export class WaitingRoom {
       && !excluded.has(p.terminal_id) && !busy.has(p.pane_id)
       && p.tokens?.agy_db_state !== 'working' && p.tokens?.bg_running !== 'true'
       && snapshot.panes.filter(q => q.tab_id === p.tab_id).length === 1);
-    const occupied = new Set();
     const uncertain = new Set();
     const noisy = new Set();
     const ready = (await Promise.all(panes.map(async p => {
       const screen = await screenOf(pipe, p.pane_id);
       if (!emptyScreen(p.agent, screen)) {
-        const prompt = { agy: /^ *>/m, claude: /^ *❯/m, codex: /^ *›/m }[p.agent];
-        if (prompt.test(screen)) occupied.add(p.terminal_id);
-        else if (managed.has(p.pane_id) || this.jobs[p.agent]?.terminal === p.terminal_id
-          || this.slots[p.agent]?.some(slot => slot.terminal === p.terminal_id)) uncertain.add(p.terminal_id);
-        if (p.agent === 'agy' && /^ *> *\[\?2027;\d\$y\s*$/m.test(screen)) noisy.add(p.terminal_id);
+        if (p.agent === 'agy' && terminalReply.test(screen)) noisy.add(p.terminal_id);
+        // A redraw can expose the empty prompt before its header or footer.
+        // Defer known blanks and new automated launches, not old idle chats.
+        if (this.jobs[p.agent]?.terminal === p.terminal_id ||
+            (managed.has(p.pane_id) && !p.agent_session?.value && !p.title) ||
+            this.slots[p.agent]?.some(slot => slot.terminal === p.terminal_id)) {
+          const mark = prompt[p.agent];
+          const line = screen.split(/\r?\n/).findLast(s => s.trimStart().startsWith(mark))?.trim();
+          if (!line || line === mark || (p.agent === 'codex' && emptyCodex.test(line))) {
+            uncertain.add(p.terminal_id);
+          }
+        }
         return null;
       }
       if (p.agent_status === 'unknown' || ((managed.has(p.pane_id) || this.jobs[p.agent]?.terminal === p.terminal_id)
@@ -167,31 +175,20 @@ export class WaitingRoom {
       return p;
     }))).filter(Boolean);
     this.verified = new Set(ready.map(identity));
-    return { ready, occupied, uncertain, noisy };
+    return { ready, uncertain, noisy };
   }
 
   async reconcile(pipe, snapshot, { workspace, excluded, busy, allowStart }, now = Date.now()) {
     if (!workspace || snapshot.workspaces.find(w => w.label === 'debug+dev')?.workspace_id !== workspace)
       return { snapshot, tabs: [] };
     snapshot = await ensureMarker(pipe, snapshot, workspace);
-    const { ready, occupied, uncertain, noisy } = await this.candidates(pipe, snapshot, workspace, excluded, busy);
+    const { ready, uncertain, noisy } = await this.candidates(pipe, snapshot, workspace, excluded, busy);
     const liveById = new Map(snapshot.panes.map(p => [p.terminal_id, p]));
     this.uncertain = new Map([...uncertain].map(id => [id, this.uncertain.get(id) ?? now]));
     const tabs = [];
     for (const kind of kinds) {
       const options = ready.filter(p => p.agent === kind);
       const blanks = new Set(options.map(p => p.terminal_id));
-      // Remember each consumed terminal once, including while another replacement boots.
-      // A quick return to the empty editor cancels that request. Closing extras, scrolling,
-      // moving workspaces and parking are not usage.
-      const due = this.refills[kind] ??= [];
-      for (const { terminal } of this.slots[kind] ?? []) {
-        const p = liveById.get(terminal);
-        if (p?.agent === kind && p.workspace_id === workspace && !blanks.has(terminal)
-            && (inUse(p, busy) || occupied.has(terminal)) && !due.includes(terminal)) due.push(terminal);
-      }
-      const remove = id => { if (due.includes(id)) due.splice(due.indexOf(id), 1); };
-      for (const id of blanks) remove(id);
       const job = this.jobs[kind];
       const updating = (this.slots[kind] ?? []).filter(({ terminal }) =>
         uncertain.has(terminal) && now - this.uncertain.get(terminal) < 15000);
@@ -206,33 +203,43 @@ export class WaitingRoom {
         const taken = live && (live.agent && live.agent !== kind || live.agent === kind
           && ['working', 'done'].includes(live.agent_status) && now >= job.until - 40000);
         if (blanks.has(job.terminal)) {
-          remove(job.replaces);
           delete this.stalled[kind];
           this.log('waiting-ready', { kind, pane: live.pane_id });
         } else if (!taken && (live || !job.terminal)) {
           // Codex can draw its prompt well before the footer and process list appear.
           const deadline = noisy.has(job.terminal) ? job.until - 40000 : job.until + 120000;
           if (now < deadline && (!job.error || live?.agent === kind || /timed out|timeout/i.test(job.error))) continue;
+          // A loaded Windows host can leave the shell showing the launch
+          // command even after the right executable has started. Check once
+          // at timeout, before opening a second copy, not on every pass.
+          if (live && !live.agent && !options.length && !job.extended &&
+              now >= job.until + 120000 && now < job.until + 300000 &&
+              await correctLaunch(pipe, { ...live, agent: kind })) {
+            job.extended = true;
+            this.log('waiting-slow-start', { kind, pane: live.pane_id });
+          }
+          if (job.extended && !noisy.has(job.terminal) && now < job.until + 300000) continue;
           // One fallback for an unrecognized startup (including leaked terminal replies).
           // Never type into it, close it or fill the workspace with retry tabs.
-          if (live && this.stalled[kind]) continue;
-          if (live) this.stalled[kind] = job.terminal;
+          if (live && !options.length && this.stalled[kind]) continue;
+          if (live && !options.length) this.stalled[kind] = job.terminal;
           this.log('waiting-timeout', { kind, pane: live?.pane_id });
         }
         delete this.jobs[kind];
       }
-      if (options.length && !due.length) {
+      // Keep all user-created/reset blanks visible. Replenish the last vacancy
+      // once per kind, even when several tabs were used during a single pass.
+      if (options.length || [...this.uncertain].some(([id, since]) =>
+          liveById.get(id)?.agent === kind && now - since < 15000)) {
         delete this.missing[kind];
         continue;
       }
-      if (!due.length && [...this.uncertain].some(([id, since]) =>
-        liveById.get(id)?.agent === kind && now - since < 15000)) continue;
       this.missing[kind] ??= now;
       if (!allowStart || now - this.missing[kind] < 1500) continue;
       const times = (this.attempts[kind] ?? []).filter(t => now - t < 60000);
       if (times.length >= 3) continue;
       this.attempts[kind] = [...times, now];
-      const pending = this.jobs[kind] = { until: now + 60000, replaces: due[0] };
+      const pending = this.jobs[kind] = { until: now + 60000 };
       // Creation is serialized with layout. Shell and harness startup must not block other moves.
       const { root_pane: pane } = await pipe.call('tab.create', {
         workspace_id: workspace, cwd, label: kind, focus: false,
