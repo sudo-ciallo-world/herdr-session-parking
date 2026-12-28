@@ -10,6 +10,12 @@ Each workspace gets a separator line in the sidebar.
 - **Press Enter in the parked tab**, or drag it back below the line, and the same conversation opens again. No message is sent. Text typed at the prompt becomes the next message.
 - Parked sessions survive closing Herdr or restarting Windows.
 
+## AGY turn status
+
+The listener watches the active conversation databases for submissions and pending steps. Both questions and command approvals can wait for input while AGY still reports a running process. The `herdr-agy-turn` group in `~/.gemini/config/hooks.json` runs `agy_event.py` with `ask` and `answer` around `ask_question`, and `stop` on turn end. The local inbox stores only identifiers, timestamps, event type and an error flag. Each Herdr server has its own inbox.
+
+`custom:agy-turn` keeps the last confirmed state so delayed terminal redraws cannot clear an unread reply. A background reply stays green until viewed. Child work can still keep the running indicator yellow. The listener rechecks every three seconds, allows 12 seconds for a reply without a Stop event to settle, and falls back to terminal detection when session data is unavailable. Errors and cancelled commands do not produce a successful completion.
+
 ## Ready sessions
 
 HerdrSessionParking keeps idle agy, codex, and claude slots replenished in the Waiting group of the first local `debug+dev` workspace. Manually created and reset blank sessions both count as waiting slots. Typing a draft or starting work moves the session out. Each use triggers a matching replacement after at least 1.5 seconds, even if another blank remains. Starts are serialized per kind. The watcher combines events for 350 ms and checks editors about every three seconds when idle. Automatic display names drop the `ready` prefix while preserving manual titles and legacy script identifiers.
