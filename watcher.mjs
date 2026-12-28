@@ -8,6 +8,7 @@ import { WaitingRoom } from './waiting-room.mjs';
 import { agentKind, parkingAction, sessionValue, errorLabel } from './parking-policy.mjs';
 import { backgroundBusyPanes } from './background-tasks.mjs';
 import { AgyReporter } from './agy-state.mjs';
+import { AgyEvents } from './agy-events.mjs';
 import { childRunningPanes, descendantTabs, families, identities, orphanedChildTabs, OrphanLinks, rebindParentLinks, spawnSource } from './spawn-links.mjs';
 import { MovementState } from './movement-state.mjs';
 import { CodexBackground, requestedMove, tail, transition, interruptedHandoff } from './session-transition.mjs';
@@ -136,7 +137,7 @@ function save() {
     separator_terminal: separatorTerminal, parked_by_watcher: completed,
     pending: [...pending.values()], last_error: lastError, stats: pipe.stats,
     sidebar_layout: sidebarLayout,
-    waiting, waiting_check_ms: waitingCheckMs,
+    waiting, waiting_check_ms: waitingCheckMs, agy_check_ms: agyCheckMs,
     frozen,
     retention_workspaces: retentionWorkspaces,
     startup_recovery: startupRecovery,
@@ -170,7 +171,10 @@ const restartRecovery = new RestartRecovery({
 const retentionWaker = new RetentionWaker({
   pipe, runtime, separator: separatorTerminal, workspace: primaryWorkspace,
 });
-const agyReporter = new AgyReporter();
+let agyCheckMs = 0;
+const agyEvents = new AgyEvents(runtime, process.env.HERDR_SOCKET_PATH, log);
+const agyReporter = new AgyReporter(undefined, agyEvents);
+agyEvents.watch(agyReporter.reader.root, schedule);
 const codexBackground = new CodexBackground();
 const screenKey = async pane => createHash('sha256').update(await tail(pipe, pane)).digest('hex');
 const orphanLinks = new OrphanLinks();
@@ -244,7 +248,9 @@ async function reconcile() {
     snapshot = await reconcileRetentionMarkers(
       pipe, snapshot, separatorTerminal, primaryWorkspace);
     hasAgy = snapshot.panes.some(pane => pane.agent === 'agy' && pane.tokens?.session_parked !== 'true');
+    const agyStart = performance.now();
     const agyStates = await agyReporter.reconcile(pipe, snapshot);
+    agyCheckMs = Math.round((performance.now() - agyStart) * 100) / 100;
     if (agyReporter.updated) snapshot = (await pipe.call('session.snapshot')).snapshot;
     const bgBusy = backgroundBusyPanes(snapshot, { agyStates });
     await codexBackground.observe(pipe, snapshot, bgBusy);
