@@ -242,7 +242,7 @@ class ComposerResidue20261130(unittest.TestCase):
 
     def test_terminal_colour_reply_is_not_a_draft(self):
         reply = "]11;rgb:0c0c/0c0c/0c0c"
-        for text, empty in ((reply, True), (reply + " hello", False), ("rgb:0c0c", False)):
+        for text, empty in ((reply, True), (reply + " hello", False), ("rgb:0c0c", False), ("26;2$y", True), ("26;2$y hello", False)):
             with self.subTest(text=text):
                 self.assertEqual(agent_adapters.empty_agy_composer(
                     "\n".join(["x", self.BORDER, "> " + text, self.BORDER, "status"])), empty)
