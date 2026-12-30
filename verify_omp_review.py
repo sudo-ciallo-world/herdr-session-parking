@@ -17,7 +17,7 @@ RUN = ROOT / "runtime" / ("review-test-" + uuid.uuid4().hex[:10])
 CWD = RUN / "auto-foo"
 CWD.mkdir(parents=True)
 SESSION = RUN.name
-EXE = r"F:\soft\Herdr\bin\herdr.exe"
+EXE = r"X:\tools\Herdr\bin\herdr.exe"
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
 ENV.update(HERDR_SESSION=SESSION, XDG_CONFIG_HOME=str(RUN / "config"),
            XDG_STATE_HOME=str(RUN / "state"), HERDR_CONFIG_PATH=str(ROOT / "restart-test.toml"),

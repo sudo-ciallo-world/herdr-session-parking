@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parent
 SESSION = "agy-drag-" + uuid.uuid4().hex[:8]
 RUN = ROOT / "runtime" / SESSION
 RUN.mkdir()
-EXE = r"F:\soft\Herdr\bin\herdr.exe"
-AGY = r"F:\work\research-build\agy-codex-colors\bin\agy.exe"
-CWD = r"F:\work\debug+dev"
+EXE = r"X:\tools\Herdr\bin\herdr.exe"
+AGY = r"X:\projects\research-build\agy-codex-colors\bin\agy.exe"
+CWD = r"X:\projects\debug+dev"
 ID = "cb23a578-6cfa-4aee-8e28-1ea8151b9b69"
 MODEL = "gemini-4-neon-high"
 EXTRAS = "--extras" in sys.argv

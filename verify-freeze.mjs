@@ -38,7 +38,7 @@ try {
   terminal = made.root_pane.terminal_id;
   const paneId = made.root_pane.pane_id;
   frozenFile = path.join(root, 'runtime/frozen', terminal + '.json');
-  execFileSync('F:\\soft\\Herdr\\bin\\herdr.exe', ['pane', 'run', paneId,
+  execFileSync('X:\\tools\\Herdr\\bin\\herdr.exe', ['pane', 'run', paneId,
     `& ${quote('C:\\Python314\\python.exe')} ${quote(path.join(root, 'freeze-fixture.py'))} --state ${quote(fixture)}`],
   { windowsHide: true, encoding: 'utf8', env: { ...process.env, ...config.herdr_env } });
   await until(() => fs.existsSync(fixture) && fs.existsSync(fixture + '.child'));

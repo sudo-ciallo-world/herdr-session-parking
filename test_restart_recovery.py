@@ -46,7 +46,7 @@ class RestartRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.pane = {
             "pane_id": "test:p1", "tab_id": "test:t1", "workspace_id": "test",
-            "terminal_id": "old-terminal", "cwd": "F:\\work\\debug+dev",
+            "terminal_id": "old-terminal", "cwd": "X:\\projects\\debug+dev",
             "session_id": "TEST-session", "agent": "codex", "label": "old label",
             "process_info": {"shell_pid": 10},
         }

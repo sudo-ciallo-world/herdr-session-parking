@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parent
 RUN = ROOT / "runtime" / ("agy-candidate-" + uuid.uuid4().hex[:8])
 RUN.mkdir()
 SESSION = RUN.name
-OLD = Path("F:/soft/Herdr/bin/herdr.exe").resolve()
-BUILD = Path("F:/work/debug+dev/tmp/herdr-codex-authority-20260921/target/release/herdr.exe")
-CLIENT = Path("F:/work/debug+dev/herdr-retention-color-20261029/test-client.py")
+OLD = Path("X:/tools/Herdr/bin/herdr.exe").resolve()
+BUILD = Path("X:/projects/debug+dev/tmp/herdr-codex-authority-20260921/target/release/herdr.exe")
+CLIENT = Path("X:/projects/debug+dev/herdr-retention-color-20261029/test-client.py")
 CAND = RUN / "candidate/herdr.exe"
 CAND.parent.mkdir()
 BUILD_ID = b"0.9.3-local-agy-db-20261126"

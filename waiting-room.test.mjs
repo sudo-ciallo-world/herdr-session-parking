@@ -8,7 +8,7 @@ const screens = {
   codex: 'OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\nContext 100% left · 0 in · 0.180.0\n? for shortcuts',
   claude: 'Claude Code v2.1.358\nOpus\nF:\\work\\debug+dev\n────────\n❯\n────────\n⏵⏵ bypass permissions on',
 };
-const cwd = 'F:\\work\\debug+dev';
+const cwd = 'X:\\projects\\debug+dev';
 const workspace = 'dev';
 const options = { workspace, excluded: new Set(), busy: new Set(), allowStart: true };
 function fixture() {
@@ -34,7 +34,7 @@ function fixture() {
     if (method === 'tab.create') {
       const id = ++created === 1 ? 'new' : `new${created}`;
       const root_pane = { workspace_id: workspace, terminal_id: id, pane_id: id, tab_id: id, cwd,
-        screen: 'PS F:\\work\\debug+dev>' };
+        screen: 'PS X:\\projects\\debug+dev>' };
       panes.push(root_pane);
       snapshot.tabs.push({ tab_id: id, workspace_id: workspace });
       return { root_pane };
@@ -148,7 +148,7 @@ test('a live Codex still handing off from PowerShell after three minutes gets on
     const { room, pipe, snapshot, get, calls } = fixture();
     const p = get('codex');
     room.jobs.codex = { terminal: 'codex', until: 60000, error: 'timed out' };
-    Object.assign(p, { agent: undefined, agent_status: 'unknown', screen: 'PS F:\\work\\debug+dev> codex' });
+    Object.assign(p, { agent: undefined, agent_status: 'unknown', screen: 'PS X:\\projects\\debug+dev> codex' });
     const orig = pipe.call;
     let queries = 0;
     pipe.call = async (method, args) => {
@@ -178,7 +178,7 @@ test('refill is single flight and uses exact flags, with no keyboard input', asy
   for (const now of [1, 2000, 4000, 66000]) await room.reconcile(pipe, snapshot, options, now);
   await new Promise(resolve => setTimeout(resolve, 450));
   const created = calls.filter(c => c.method === 'tab.create');
-  assert.deepEqual(created.map(c => c.args), [{ workspace_id: workspace, cwd: 'F:/work/debug+dev', label: 'codex', focus: false }]);
+  assert.deepEqual(created.map(c => c.args), [{ workspace_id: workspace, cwd: 'X:/projects/debug+dev', label: 'codex', focus: false }]);
   assert.deepEqual(calls.filter(c => c.method === 'agent.start').map(c => c.args.args),
     [['--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust']]);
 });

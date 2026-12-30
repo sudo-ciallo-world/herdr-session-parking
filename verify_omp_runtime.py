@@ -13,7 +13,7 @@ from parking_state import save_json
 
 ROOT = Path(__file__).resolve().parent
 RUN = ROOT / "runtime" / ("omp-test-" + uuid.uuid4().hex[:10])
-EXE = r"F:\soft\Herdr\bin\herdr.exe"
+EXE = r"X:\tools\Herdr\bin\herdr.exe"
 OMP = shutil.which("omp")
 SESSION = RUN.name
 RUN.mkdir()

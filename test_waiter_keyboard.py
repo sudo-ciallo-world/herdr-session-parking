@@ -33,7 +33,7 @@ class WaiterKeyboardTests(unittest.TestCase):
         self.assertEqual(parking.clean_waiter_input("/wake"), "/wake")
 
     def test_shell_only_clears_complete_mouse_noise(self):
-        prefix = "PS F:\\work\\debug+dev> "
+        prefix = "PS X:\\projects\\debug+dev> "
         garbage = "[444444;65;38M[555;65;38M[116;36M[116;36m[11111;7;40M"
         self.assertEqual(parking.shell_mouse_input(prefix + garbage), garbage)
         self.assertEqual(parking.clean_waiter_input(garbage), "")
@@ -43,7 +43,7 @@ class WaiterKeyboardTests(unittest.TestCase):
             self.assertFalse(parking.empty_shell(prefix + draft))
 
     def test_native_prompt_distinguishes_claude_border_from_draft(self):
-        prefix = "PS F:\\work\\debug+dev> "
+        prefix = "PS X:\\projects\\debug+dev> "
         border = "\u2500" * 30
         self.assertTrue(parking.console_prompt_is_empty(prefix + border, len(prefix), "claude"))
         self.assertTrue(parking.console_prompt_is_empty(prefix + "  " + border, len(prefix), "claude"))
@@ -51,7 +51,7 @@ class WaiterKeyboardTests(unittest.TestCase):
         self.assertFalse(parking.console_prompt_is_empty(prefix + "draft", len(prefix), "claude"))
 
     def test_console_prompt_residue_matches_leaked_escape_only(self):
-        prefix = "PS F:\\work\\debug+dev> "
+        prefix = "PS X:\\projects\\debug+dev> "
         border = "\u2500" * 30
         for residue in ("[", "[I", "[O", "6;168t", "^[[I", "[<35;1;2M"):
             line = prefix + residue + border
@@ -65,7 +65,7 @@ class WaiterKeyboardTests(unittest.TestCase):
         screen = "\n".join([
             "  Worked for 1m",
             "\u203a 6;168t",
-            f"  GPT-6.2-Sol high \u00b7 Standard \u00b7 F:\\work\\debug+dev \u00b7 never \u00b7 0.173.0 \u00b7 {sid}",
+            f"  GPT-6.2-Sol high \u00b7 Standard \u00b7 X:\\projects\\debug+dev \u00b7 never \u00b7 0.173.0 \u00b7 {sid}",
             "  \u2190 for agents \u00b7 ? for shortcuts",
         ])
         with patch.object(parking, "native_process", return_value=(object(), ["codex.exe", "resume", sid])):

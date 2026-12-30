@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { parentTabs } from './spawn-links.mjs';
 import { separatorPanes } from './retention-layout.mjs';
 
-const cwd = 'F:/work/debug+dev';
+const cwd = 'X:/projects/debug+dev';
 const inProject = dir => dir?.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase() === cwd.toLowerCase();
 export const commands = {
   agy: ['--dangerously-skip-permissions'],
@@ -265,7 +265,7 @@ export class WaitingRoom {
           || pane.focused || pane.agent || !inProject(pane.cwd)) throw Error('New terminal changed or wrong directory');
       const screen = (await screenOf(pipe, pane.pane_id)).trim();
       if (!screen) continue;
-      if (!/^PS F:\\work\\debug\+dev>$/i.test(screen.split(/\r?\n/).at(-1))) continue;
+      if (!/^PS X:\\projects\\debug\+dev>$/i.test(screen.split(/\r?\n/).at(-1))) continue;
       await pipe.call('agent.start', { pane_id: pane.pane_id, kind,
         name: job.name, args: commands[kind], timeout_ms: 45000 },
       { timeoutMs: 50000 });

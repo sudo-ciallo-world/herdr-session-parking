@@ -15,7 +15,7 @@ RUN = ROOT / "runtime" / SESSION
 RUN.mkdir()
 RECEIPTS = RUN / "receipts"
 RECEIPTS.mkdir()
-HERDR = r"F:\soft\Herdr\bin\herdr.exe"
+HERDR = r"X:\tools\Herdr\bin\herdr.exe"
 NODE = r"C:\Program Files\nodejs\node.exe"
 CSC = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 ENV = {key: value for key, value in os.environ.items() if not key.startswith("HERDR_")}

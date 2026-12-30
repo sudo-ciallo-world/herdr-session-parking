@@ -81,7 +81,7 @@ test('the local/cloud divider follows all local workspaces, including phone-crea
   snapshot.tabs.push({ tab_id: 'phone', workspace_id: 'osint' });
   snapshot.panes.push({
     tab_id: 'phone', pane_id: 'phone', terminal_id: 'phone',
-    workspace_id: 'osint', cwd: 'F:\\work\\osint', agent: 'codex',
+    workspace_id: 'osint', cwd: 'X:\\projects\\osint', agent: 'codex',
     display_agent: 'phone-codex-test',
   });
   const plan = layoutPlan(snapshot, 'retention');

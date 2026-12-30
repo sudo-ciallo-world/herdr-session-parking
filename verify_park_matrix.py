@@ -17,7 +17,7 @@ from parking_state import save_json
 ROOT = Path(__file__).resolve().parent
 SESSION = "park-matrix-" + uuid.uuid4().hex[:8]
 RUN = ROOT / "runtime" / SESSION
-EXE = r"F:\soft\Herdr\bin\herdr.exe"
+EXE = r"X:\tools\Herdr\bin\herdr.exe"
 FLAGS = sp.CREATE_NO_WINDOW
 KINDS = ("claude", "codex", "agy", "omp")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}

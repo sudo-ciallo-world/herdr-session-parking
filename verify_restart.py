@@ -13,7 +13,7 @@ import psutil
 from parking_state import save_json
 
 ROOT = Path(__file__).resolve().parent
-EXE = r"F:\soft\Herdr\bin\herdr.exe"
+EXE = r"X:\tools\Herdr\bin\herdr.exe"
 SESSION = "parking-test-" + uuid.uuid4().hex[:10]
 RUN = ROOT / "runtime" / SESSION
 RUN.mkdir()

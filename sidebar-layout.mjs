@@ -157,7 +157,7 @@ export async function reconcileLayout(pipe, snapshot, retentionTerminal, retenti
   }
   if (!plan.divider) {
     const created = await pipe.call('tab.create', {
-      workspace_id: plan.dividerWorkspace, cwd: 'F:\\work\\debug+dev',
+      workspace_id: plan.dividerWorkspace, cwd: 'X:\\projects\\debug+dev',
       label: '\u672c\u5730 / \u4e91\u7aef', focus: false,
     });
     const pane = created.root_pane;
