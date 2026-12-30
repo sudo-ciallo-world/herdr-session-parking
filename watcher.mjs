@@ -206,7 +206,7 @@ function subscriptions(snapshot) {
         // Only a changed snapshot can release a wait. Metadata writes also emit status events.
         schedule();
         const id = event.data?.pane_id ?? event.data?.pane?.pane_id;
-        if (id) relay?.notify(id);
+        if (id) relay?.notify(id, event);
         else relay?.set([]);
       },
       onStatus: (status, detail) => {

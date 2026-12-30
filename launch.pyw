@@ -68,11 +68,19 @@ with (RUNTIME / "watcher.lock").open("a+b") as lock:
     config = json.loads((RUNTIME / "service.json").read_text(encoding="utf-8"))
     env = dict(os.environ)
     env.update(config["herdr_env"])
+    env.pop("HERDR_STATUS_PIPE_KEY", None)
+    key_map = None
+    try:
+        from status_capability import publish
+        key_map, key = publish()
+        env["HERDR_STATUS_PIPE_KEY"] = "stdin"
+    except (OSError, ImportError):
+        pass  # Keep parking, v1 and ordinary Termote direct subscriptions.
     kernel, job = child_lifetime_job()
     with (RUNTIME / "service.log").open("a", encoding="utf-8") as output:
         child = subprocess.Popen(
             [config["node"], str(ROOT / "watcher.mjs")],
-            cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+            cwd=ROOT, env=env, stdin=subprocess.PIPE if key_map else subprocess.DEVNULL,
             stdout=output, stderr=output, creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if not kernel.AssignProcessToJobObject(job, wintypes.HANDLE(int(child._handle))):
@@ -80,7 +88,16 @@ with (RUNTIME / "watcher.lock").open("a+b") as lock:
             child.wait()
             raise ctypes.WinError(ctypes.get_last_error())
         try:
+            if key_map:
+                try:
+                    child.stdin.write(key)
+                    child.stdin.close()
+                except BrokenPipeError:
+                    pass
+                del key
             code = child.wait()
         finally:
+            if key_map:
+                kernel.CloseHandle(key_map)
             kernel.CloseHandle(job)
         sys.exit(code)
