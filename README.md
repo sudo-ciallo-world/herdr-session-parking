@@ -20,7 +20,7 @@ The listener watches the active conversation databases for submissions and pendi
 
 HerdrSessionParking keeps an agy, a Codex and a Claude session ready in the Waiting group of the first local `debug+dev` workspace. Manually created and reset blank sessions count too. Typing a draft or starting work moves that session out. The watcher starts one replacement only when no blank of that kind remains for at least 1.5 seconds. It keeps existing blanks visible and waits for pending starts and transient redraws. It never clears drafts or closes spare tabs. The watcher combines events for 350 ms and checks editors about every three seconds when idle. Automatic display names drop the `ready` prefix while preserving manual titles and legacy script identifiers.
 
-This machine-specific setup starts fully privileged interactive agents in `F:\work\debug+dev`. Review `commands` in `waiting-room.mjs` before installation. It verifies the shell directory, process arguments and empty editor, and sends no prompts. The `waiting` section in `runtime/watcher-state.json` lists slots and pending starts. Isolated runs with `HERDR_PARKING_RUNTIME` skip this feature.
+This machine-specific setup starts fully privileged interactive agents in `X:\projects\debug+dev`. Review `commands` in `waiting-room.mjs` before installation. It verifies the shell directory, process arguments and empty editor, and sends no prompts. The `waiting` section in `runtime/watcher-state.json` lists slots and pending starts. Isolated runs with `HERDR_PARKING_RUNTIME` skip this feature.
 
 ## When it refuses
 

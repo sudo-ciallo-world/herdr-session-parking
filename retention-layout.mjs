@@ -130,7 +130,7 @@ export async function reconcileRetentionMarkers(pipe, snapshot, primaryTerminal,
       .every(pane => pane.tokens?.session_parked === 'true'));
     const created = await pipe.call('tab.create', {
       workspace_id: workspace.workspace_id,
-      cwd: panes.find(pane => pane.cwd)?.cwd || 'F:\\work\\debug+dev',
+      cwd: panes.find(pane => pane.cwd)?.cwd || 'X:\\projects\\debug+dev',
       label: '\u4fdd\u7559\u7ebf', focus: false,
     });
     const pane = created.root_pane;

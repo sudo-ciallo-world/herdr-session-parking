@@ -114,8 +114,8 @@ shared FastCtx runtime hosts and independent services are preserved.
 No global idle timeout or automatic task continuation is added.
 
 ```powershell
-C:\Python314\python.exe F:\work\research-build\herdr-session-parking\parking.py prepare --output F:\work\research-build\herdr-session-parking\runtime\manifest.json
-C:\Python314\python.exe F:\work\research-build\herdr-session-parking\parking.py apply --manifest F:\work\research-build\herdr-session-parking\runtime\manifest.json
+C:\Python314\python.exe X:\projects\research-build\herdr-session-parking\parking.py prepare --output X:\projects\research-build\herdr-session-parking\runtime\manifest.json
+C:\Python314\python.exe X:\projects\research-build\herdr-session-parking\parking.py apply --manifest X:\projects\research-build\herdr-session-parking\runtime\manifest.json
 ```
 
 `prepare` saves current runtime settings and refuses working agents or drafts.
@@ -162,7 +162,7 @@ drafts and questions remain available in the original TUI. Manual recovery for
 one legacy frozen terminal is also available:
 
 ```powershell
-C:\Python314\python.exe F:\work\research-build\herdr-session-parking\parking.py thaw --state F:\work\research-build\herdr-session-parking\runtime\frozen\<terminal_id>.json
+C:\Python314\python.exe X:\projects\research-build\herdr-session-parking\parking.py thaw --state X:\projects\research-build\herdr-session-parking\runtime\frozen\<terminal_id>.json
 ```
 
 A workspace gets a retention line when it first holds an Agent; the listener closes
@@ -216,7 +216,7 @@ processes. See `runtime/freeze-verification.json` and
 Install/update the task from the intended Herdr instance:
 
 ```powershell
-& F:\work\research-build\herdr-session-parking\install.ps1
+& X:\projects\research-build\herdr-session-parking\install.ps1
 ```
 
 The task starts with PythonW and creates its Node child with `CREATE_NO_WINDOW`.

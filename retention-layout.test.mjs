@@ -10,7 +10,7 @@ function fixture() {
       tab_id, workspace_id: ['saved', 'active'].includes(tab_id) ? 'osint' : 'debug',
     })),
     panes: ['saved', 'active', 'retention', 'working'].map(pane_id => ({
-      pane_id, terminal_id: pane_id, tab_id: pane_id, cwd: 'F:\\work\\osint',
+      pane_id, terminal_id: pane_id, tab_id: pane_id, cwd: 'X:\\projects\\osint',
       workspace_id: ['saved', 'active'].includes(pane_id) ? 'osint' : 'debug',
       agent: pane_id === 'retention' ? 'maki' : 'codex',
       display_agent: pane_id === 'retention' ? separatorTitle() : undefined,
