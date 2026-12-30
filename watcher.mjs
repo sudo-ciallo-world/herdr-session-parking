@@ -1,3 +1,4 @@
+import { cacheEmptyWakes } from './wake-cache.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,7 +100,8 @@ function frozenRecords() {
 // it should then drop below the line right away instead of waiting until it starts working.
 // One-shot per wake: only journals touched in the last 10 minutes are read (mtime filter).
 const wakePromoted = new Set();
-function recentWakes() {
+const recentWakes = cacheEmptyWakes(path.join(runtime, 'parked'), scanRecentWakes);
+function scanRecentWakes(invalidate) {
   const directory = path.join(runtime, 'parked');
   const wakes = new Map();
   if (!fs.existsSync(directory)) return wakes;
@@ -113,7 +115,7 @@ function recentWakes() {
       if (record.status !== 'awake' || !record.resumed_at || Date.parse(record.resumed_at) < cutoff) continue;
       const key = `${record.pane?.terminal_id}:${record.resumed_at}`;
       if (record.pane?.terminal_id && !wakePromoted.has(key)) wakes.set(record.pane.terminal_id, key);
-    } catch { /* journal being rewritten; next pass reads it */ }
+    } catch { invalidate(); /* retry next pass */ }
   }
   return wakes;
 }
