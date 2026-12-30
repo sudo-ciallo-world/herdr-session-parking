@@ -6,7 +6,7 @@ import { layoutPlan } from './sidebar-layout.mjs';
 const screens = {
   agy: 'Antigravity CLI 1.6.4\n────────\n>\n────────\nGemini · ctx 0/1.0M',
   codex: 'OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\nContext 100% left · 0 in · 0.180.0\n? for shortcuts',
-  claude: 'Claude Code v2.1.358\nOpus\nF:\\work\\debug+dev\n────────\n❯\n────────\n⏵⏵ bypass permissions on',
+  claude: 'Claude Code v2.1.358\nOpus\nX:\\projects\\debug+dev\n────────\n❯\n────────\n⏵⏵ bypass permissions on',
 };
 const cwd = 'X:\\projects\\debug+dev';
 const workspace = 'dev';
