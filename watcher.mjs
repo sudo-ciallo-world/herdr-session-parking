@@ -1,4 +1,5 @@
 import { cacheEmptyWakes } from './wake-cache.mjs';
+import { statusRelay } from './status-relay.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -134,7 +135,7 @@ function hold(item, pane, reason, label) {
 
 function save() {
   const state = {
-    pid: process.pid, connected, status_connected: statusConnected,
+    pid: process.pid, connected, status_connected: statusConnected, status_relay: relay?.stats,
     updated_at: new Date().toISOString(),
     separator_terminal: separatorTerminal, parked_by_watcher: completed,
     pending: [...pending.values()], last_error: lastError, stats: pipe.stats,
@@ -181,6 +182,11 @@ const codexBackground = new CodexBackground();
 const screenKey = async pane => createHash('sha256').update(await tail(pipe, pane)).digest('hex');
 const orphanLinks = new OrphanLinks();
 const exitFollow = new ExitFollow(saved.exit_follow);
+// Only this watcher's acknowledged per-pane stream can be shared. Isolated
+// recovery tests never advertise a production channel.
+const relay = process.env.HERDR_PARKING_RUNTIME ? undefined :
+  statusRelay(pipePath(process.env.HERDR_SOCKET_PATH), { warn: reason => log('relay-warning', { reason }) });
+let subscribedIds = [];
 
 function subscriptions(snapshot) {
   const extra = snapshot.panes.map(pane => pane.pane_id).sort().map(pane_id => ({
@@ -189,6 +195,7 @@ function subscriptions(snapshot) {
   const key = JSON.stringify(extra);
   if (key === subscriptionKey) return;
   subscriptionKey = key;
+  subscribedIds = extra.map(item => item.pane_id);
   if (statusStream) {
     statusStream.setSubscriptions(extra);
   } else {
@@ -198,9 +205,13 @@ function subscriptions(snapshot) {
       onEvent: event => {
         // Only a changed snapshot can release a wait. Metadata writes also emit status events.
         schedule();
+        const id = event.data?.pane_id ?? event.data?.pane?.pane_id;
+        if (id) relay?.notify(id);
+        else relay?.set([]);
       },
       onStatus: (status, detail) => {
         statusConnected = status === 'connected';
+        relay?.set(statusConnected ? subscribedIds : []);
         log('status-subscription', { status, detail });
         if (statusConnected) schedule();
         save();
@@ -659,6 +670,7 @@ log('started', { pid: process.pid });
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
     stream.close();
+    relay?.close();
     statusStream?.close();
     connected = false;
     statusConnected = false;
