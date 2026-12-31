@@ -73,6 +73,20 @@ async def forward(reader,writer,initial=b''):
             await writer.drain()
         block=await reader.read(65536)
         if not block:return
+async def forward_events(reader,writer,gate):
+    # A byte-mode pipe can split a JSON line anywhere. Allow a status event
+    # between complete lines, never between chunks of an unfinished line.
+    # Do not hold the gate while waiting for the first byte of a new line.
+    while True:
+        block=await reader.read(65536)
+        if not block:return
+        async with gate:
+            while True:
+                writer.write(block)
+                await writer.drain()
+                if block.endswith(b'\n'):break
+                block=await reader.read(65536)
+                if not block:raise ConnectionError('incomplete subscription message')
 async def until_first(*routines):
     tasks=[a.create_task(c) for c in routines]
     try:
@@ -177,7 +191,7 @@ class Bridge:
             if self.lab:self.lab['failures'].append((type(e).__name__,getattr(e,'winerror',None)))
         finally:
             if writer:writer.close()
-    async def relay_events(self,reader,dst,ids):
+    async def relay_events(self,reader,dst,ids,gate):
         while True:
             data=await a.wait_for(reader.readline(),5.5)
             if data==b'\n':continue
@@ -185,8 +199,9 @@ class Bridge:
             event=json.loads(data)
             check(event['event']==STATUS)
             if event['data']['pane_id'] in ids:
-                dst.write(data)
-                await dst.drain()
+                async with gate:
+                    dst.write(data)
+                    await dst.drain()
                 self.stats['notices']+=1
                 if self.lab:self.lab['events'].append(event)
     async def retry(self,ids):
@@ -226,8 +241,12 @@ class Bridge:
             self.stats[mode]+=1
             self.save()
             if self.lab:self.lab['subs'].append((mode,len(ids),global_count))
-            await until_first(forward(reader,server),forward(upstream,writer),
-                    self.relay_events(relay[0],writer,ids) if relay else self.retry(ids))
+            if relay:
+                gate=a.Lock()
+                await until_first(forward(reader,server),forward_events(upstream,writer,gate),
+                                  self.relay_events(relay[0],writer,ids,gate))
+            else:
+                await until_first(forward(reader,server),forward(upstream,writer),self.retry(ids))
         except Exception as e:
             if self.lab:self.lab['errors'].append((mode,type(e).__name__,getattr(e,'winerror',None),e.__traceback__.tb_lineno))
         finally:
