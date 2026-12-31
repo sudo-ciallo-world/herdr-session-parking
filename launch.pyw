@@ -81,7 +81,10 @@ with (RUNTIME / "watcher.lock").open("a+b") as lock:
         child = subprocess.Popen(
             [config["node"], str(ROOT / "watcher.mjs")],
             cwd=ROOT, env=env, stdin=subprocess.PIPE if key_map else subprocess.DEVNULL,
-            stdout=output, stderr=output, creationflags=subprocess.CREATE_NO_WINDOW,
+            # Keep the 2s status heartbeat schedulable when Task Scheduler
+            # starts this launcher below normal and all CPU cores are busy.
+            stdout=output, stderr=output,
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS,
         )
         if not kernel.AssignProcessToJobObject(job, wintypes.HANDLE(int(child._handle))):
             child.terminate()

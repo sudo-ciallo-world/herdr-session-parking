@@ -251,6 +251,12 @@ async def serve(executable):
     try:
         bridge=Bridge(env,executable)
         env['HERDR_SOCKET_PATH']=bridge.front
+        # Both endpoints need to service acknowledgements within the original
+        # timeout, including during CPU saturation. Do not request high priority.
+        with contextlib.suppress(psutil.Error,OSError):
+            owner=psutil.Process()
+            if owner.nice()==psutil.BELOW_NORMAL_PRIORITY_CLASS:
+                owner.nice(psutil.NORMAL_PRIORITY_CLASS)
     except Exception:
         pass # No adapter dependencies or pipe: original invocation and environment.
     try:
