@@ -24,6 +24,8 @@ def packet(value):
     return json.dumps(value,ensure_ascii=False,separators=(',',':')).encode('utf-8')+b'\n'
 def address(path):
     return path if path.startswith(PREFIX) else PREFIX+path
+def client_socket(path):
+    return path[:-5]+'-client.sock' if path.lower().endswith('.sock') else path+'-client.sock'
 def check(ok):
     if not ok:raise ConnectionError('pipe or coverage changed')
 def dependencies():
@@ -116,16 +118,21 @@ class Bridge:
         self.exe=Path(executable)
         self.local=Path(env['LOCALAPPDATA'])/'HerdrSessionParking'
         self.backend=address(env.get('HERDR_SOCKET_PATH') or str(Path(env['APPDATA'])/'herdr/herdr.sock'))
+        self.backend_client=client_socket(self.backend)
         self.front=str(self.local/('termote-'+uuid.uuid4().hex+'.sock'))
         self.name=address(self.front)
+        self.client_name=address(client_socket(self.front))
         digest=hashlib.sha256(self.backend.lower().encode()).hexdigest()[:24]
         self.desc=self.local/f'status-{digest}.json'
         self.state=self.local/'termote-bridge.json'
         self.child=None
+        self.child_started=None
         self.connections=set()
-        self.stats=dict(pid=os.getpid(),shared=0,direct=0,reconnects=0,notices=0,requests=0,denied=0)
+        self.stats=dict(pid=os.getpid(),shared=0,direct=0,reconnects=0,notices=0,requests=0,denied=0,client_streams=0)
         self.waiting=server_handle(self.name,True)
+        self.client_waiting=server_handle(self.client_name,True)
         self.loop=a.create_task(self.listen())
+        self.client_loop=a.create_task(self.listen_client())
     def save(self):
         # No packet fields or per-event disk writes.
         try:
@@ -135,8 +142,26 @@ class Bridge:
         except OSError:pass
     def bind(self,pid):
         self.child=pid
+        try:
+            self.child_started=psutil.Process(pid).create_time()
+        except Exception:
+            self.child_started=None
         self.stats['termote']=pid
         self.save()
+    def allowed(self,pid):
+        if not self.child or not pid:return False
+        if pid==self.child:return True
+        try:
+            cur=psutil.Process(pid)
+            for _ in range(4):
+                parent=cur.parent()
+                if not parent:return False
+                if parent.pid==self.child:
+                    return self.child_started is None or abs(parent.create_time()-self.child_started)<1.0
+                cur=parent
+        except Exception:
+            return False
+        return False
     async def listen(self):
         loop=a.get_running_loop()
         while True:
@@ -148,13 +173,42 @@ class Bridge:
                 continue
             self.waiting=server_handle(self.name,False)
             try:
-                check(self.child and pipe_pid(pipe.fileno(),client=True)==self.child)
+                check(self.allowed(pipe_pid(pipe.fileno(),client=True)))
                 conn=a.create_task(self.route(*streams(pipe)))
                 self.connections.add(conn)
                 conn.add_done_callback(self.connections.discard)
             except Exception:
                 self.stats['denied']+=1
                 pipe.close()
+    async def listen_client(self):
+        loop=a.get_running_loop()
+        while True:
+            try:pipe=await loop._proactor.accept_pipe(self.client_waiting)
+            except (BrokenPipeError,ConnectionResetError):
+                old=self.client_waiting
+                self.client_waiting=server_handle(self.client_name,False)
+                old.close()
+                continue
+            self.client_waiting=server_handle(self.client_name,False)
+            try:
+                check(self.allowed(pipe_pid(pipe.fileno(),client=True)))
+                conn=a.create_task(self.route_client(*streams(pipe)))
+                self.connections.add(conn)
+                conn.add_done_callback(self.connections.discard)
+            except Exception:
+                self.stats['denied']+=1
+                pipe.close()
+    async def route_client(self,reader,writer):
+        server=None
+        try:
+            self.stats['client_streams']+=1
+            upstream,server=await connect(self.backend_client)
+            await until_first(forward(reader,server),forward(upstream,writer))
+        except Exception as e:
+            if self.lab:self.lab['errors'].append(('client',type(e).__name__,getattr(e,'winerror',None),e.__traceback__.tb_lineno))
+        finally:
+            if server:server.close()
+            writer.close()
     async def relay(self,ids):
         writer=None
         try:
@@ -258,8 +312,10 @@ class Bridge:
             writer.close()
     async def close(self):
         self.loop.cancel()
-        await a.gather(self.loop,return_exceptions=True)
+        self.client_loop.cancel()
+        await a.gather(self.loop,self.client_loop,return_exceptions=True)
         self.waiting.close()
+        self.client_waiting.close()
         tasks=list(self.connections)
         for t in tasks:t.cancel()
         await a.gather(*tasks,return_exceptions=True)
